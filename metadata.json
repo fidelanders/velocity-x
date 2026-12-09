@@ -1,0 +1,6 @@
+{
+  "name": "Velocity X",
+  "description": "VELOCITY X: SHADOW CIRCUIT — Native Android 3D racing game",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
