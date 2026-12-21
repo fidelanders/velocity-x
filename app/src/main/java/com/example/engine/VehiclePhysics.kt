@@ -2,11 +2,21 @@ package com.example.engine
 
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
+/**
+ * Arcade vehicle model tuned for a Need-for-Speed style feel:
+ *  - slip-angle based handling with a grip-loss state, so cars understeer slightly, slide when pushed
+ *    and can be thrown into controlled drifts (handbrake, brake-in-corner, flick turns)
+ *  - 6-speed gearbox with shift cuts and rev limiter feeding the HUD and the audio engine
+ *  - drift scoring, drafting and near-miss nitro rewards
+ *  - momentum based collisions (scrape the wall, bounce off traffic) instead of dead stops
+ *  - grid countdown with a perfect-launch reward
+ */
 class VehiclePhysics(
     var sessionConfig: RaceSessionConfig = RaceSessionConfig(),
 ) {
@@ -69,6 +79,76 @@ class VehiclePhysics(
     var crashRecoveryTimerSec: Float = 0f
         private set
 
+    // ---- handling state -------------------------------------------------------------------
+    var yawRate: Float = 0f
+        private set
+    /** Angle between the nose and the direction of travel (rad, + = travelling to the right of the nose). */
+    var slipAngle: Float = 0f
+        private set
+    /** 0 = full grip, 1 = fully sliding. */
+    var gripLoss: Float = 0f
+        private set
+    var tireSlip: Float = 0f
+        private set
+    var isDrifting: Boolean = false
+        private set
+    var isDrafting: Boolean = false
+        private set
+    var throttleAmount: Float = 0f
+        private set
+    var isScraping: Boolean = false
+        private set
+
+    // ---- drift scoring ----------------------------------------------------------------------
+    var driftPending: Float = 0f
+        private set
+    var driftTotalScore: Int = 0
+        private set
+    var driftMultiplier: Int = 1
+        private set
+
+    // ---- gearbox ----------------------------------------------------------------------------
+    var gearIndex: Int = 0
+        private set
+    var rpmDisplay: Float = 0.14f
+        private set
+    var shiftCounter: Int = 0
+        private set
+    var isRevLimiter: Boolean = false
+        private set
+
+    // ---- start sequence ---------------------------------------------------------------------
+    var countdownActive: Boolean = false
+        private set
+    var countdownRemainingSec: Float = 0f
+        private set
+    var goFlashSec: Float = 0f
+        private set
+    var launchQuality: LaunchQuality = LaunchQuality.NONE
+        private set
+
+    // ---- event feed for particles / camera ----------------------------------------------------
+    var impactCounter: Int = 0
+        private set
+    var lastImpactX: Float = 0f
+        private set
+    var lastImpactZ: Float = 0f
+        private set
+    var lastImpactStrength: Float = 0f
+        private set
+    var scrapeX: Float = 0f
+        private set
+    var scrapeZ: Float = 0f
+        private set
+    var scrapeDirX: Float = 0f
+        private set
+    var scrapeDirZ: Float = -1f
+        private set
+    var trackSampleIndex: Int = 0
+        private set
+    var finishTimeSec: Float = 0f
+        private set
+
     private var hintSampleIndex: Int = 0
     private var wallHitCooldownSec: Float = 0f
     private var trafficHitCooldownSec: Float = 0f
@@ -76,6 +156,17 @@ class VehiclePhysics(
     private var currentLateralMeters: Float = 0f
     private var smoothedSteer: Float = 0f
     private var elapsedSubMsRemainder: Float = 0f
+    private var shiftCutSec: Float = 0f
+    private var gearCooldownSec: Float = 0f
+    private var nitroKickSec: Float = 0f
+    private var launchBoostSec: Float = 0f
+    private var wasNitro: Boolean = false
+    private var prevThrottleDown: Boolean = false
+    private var throttlePressCountdown: Float = -1f
+    private var launchRev: Float = 0f
+    private var driftIdleSec: Float = 0f
+    private var driftTimeSec: Float = 0f
+    private var driftHoldSec: Float = 0f
     private val scratchProjection = TrackProjection()
 
     init {
@@ -100,6 +191,14 @@ class VehiclePhysics(
         yaw = startSample.headingRad
         forwardSpeed = 0f
         lateralSpeed = 0f
+        yawRate = 0f
+        slipAngle = 0f
+        gripLoss = 0f
+        tireSlip = 0f
+        isDrifting = false
+        isDrafting = false
+        isScraping = false
+        throttleAmount = 0f
         steerVisualAngle = 0f
         bodyRollRad = 0f
         bodyPitchRad = 0f
@@ -123,10 +222,41 @@ class VehiclePhysics(
         crashRecoveryTimerSec = 0f
         smoothedSteer = 0f
         hintSampleIndex = startSample.index
+        trackSampleIndex = startSample.index
         wallHitCooldownSec = 0f
         trafficHitCooldownSec = 0f
         finishCoastTimerSec = 0f
-        trafficManager.reset(track, sessionConfig.gameMode.trafficCount)
+        shiftCutSec = 0f
+        gearCooldownSec = 0f
+        nitroKickSec = 0f
+        launchBoostSec = 0f
+        wasNitro = false
+        prevThrottleDown = false
+        throttlePressCountdown = -1f
+        launchRev = 0f
+        driftPending = 0f
+        driftTotalScore = 0
+        driftMultiplier = 1
+        driftIdleSec = 0f
+        driftTimeSec = 0f
+        driftHoldSec = 0f
+        gearIndex = 0
+        rpmDisplay = 0.14f
+        shiftCounter = 0
+        isRevLimiter = false
+        countdownActive = false
+        countdownRemainingSec = 0f
+        goFlashSec = 0f
+        launchQuality = LaunchQuality.NONE
+        impactCounter = 0
+        lastImpactStrength = 0f
+        finishTimeSec = 0f
+        trafficManager.reset(
+            track = track,
+            trafficCount = sessionConfig.gameMode.trafficCount,
+            rivalCount = sessionConfig.gameMode.rivalCount,
+            playerPreset = sessionConfig.carPreset,
+        )
     }
 
     fun pause() {
@@ -149,15 +279,7 @@ class VehiclePhysics(
         }
 
         if (status == RaceStatus.READY) {
-            if (input.hasActiveDriveInput) {
-                status = RaceStatus.RACING
-            } else {
-                val idleT = 1f - expDecay(10f, dt)
-                steerVisualAngle = lerp(steerVisualAngle, 0f, idleT)
-                bodyRollRad = lerp(bodyRollRad, 0f, idleT)
-                bodyPitchRad = lerp(bodyPitchRad, 0f, idleT)
-                return
-            }
+            if (!stepGrid(dt, input)) return
         }
 
         val activeInput = if (status == RaceStatus.FINISHED) {
@@ -176,26 +298,54 @@ class VehiclePhysics(
         crashRecoveryTimerSec = max(0f, crashRecoveryTimerSec - dt)
         wallImpactIntensity = max(0f, wallImpactIntensity - dt * 2.4f)
         nearMissFlashIntensity = max(0f, nearMissFlashIntensity - dt * 2.2f)
+        goFlashSec = max(0f, goFlashSec - dt)
+        shiftCutSec = max(0f, shiftCutSec - dt)
+        gearCooldownSec = max(0f, gearCooldownSec - dt)
+        nitroKickSec = max(0f, nitroKickSec - dt)
+        launchBoostSec = max(0f, launchBoostSec - dt)
         if (wallImpactIntensity <= 0.01f && crashRecoveryTimerSec <= 0f) {
             collisionKind = CollisionKind.NONE
         }
+        isScraping = false
 
         val carPreset = sessionConfig.carPreset
         val canMove = crashRecoveryTimerSec <= 0f
+        val speedAbs = abs(forwardSpeed)
 
-        // NOS boost logic
+        // ---- throttle smoothing (drives visuals + audio) -----------------------------------
+        val throttleTarget = if (canMove && (activeInput.throttle || activeInput.nitro)) 1f else 0f
+        throttleAmount = lerp(throttleAmount, throttleTarget, 1f - expDecay(11f, dt))
+
+        // ---- NOS ---------------------------------------------------------------------------
         val wantsNitro = canMove && activeInput.nitro && nitroNormalized > 0.02f &&
             (activeInput.throttle || forwardSpeed > 6f) && status == RaceStatus.RACING
+        if (wantsNitro && !wasNitro) nitroKickSec = 0.40f
+        wasNitro = wantsNitro
         isNitroActive = wantsNitro
         if (isNitroActive) {
             nitroNormalized = max(0f, nitroNormalized - 0.34f * dt)
         } else {
-            nitroNormalized = min(1f, nitroNormalized + 0.09f * dt)
+            nitroNormalized = min(1f, nitroNormalized + 0.05f * dt)
         }
 
-        val maxForwardSpeed = carPreset.maxSpeedMetersPerSec * (if (isNitroActive) 1.18f else 1.0f)
+        // ---- drafting (slipstream behind other cars) ---------------------------------------
+        isDrafting = canMove && status == RaceStatus.RACING && detectDraft()
+        if (isDrafting) {
+            nitroNormalized = min(1f, nitroNormalized + 0.055f * dt)
+        }
+
+        val maxForwardSpeed = carPreset.maxSpeedMetersPerSec *
+            (if (isNitroActive) 1.18f else 1.0f) *
+            (if (isDrafting) 1.03f else 1.0f)
         val maxReverseSpeed = -16.0f
-        val engineAccel = carPreset.accelPower * (if (isNitroActive) 1.38f else 1.0f)
+        var engineAccel = carPreset.accelPower *
+            (if (isNitroActive) 1.38f else 1.0f) *
+            (if (nitroKickSec > 0f) 1.0f + 0.45f * (nitroKickSec / 0.40f) else 1.0f) *
+            (if (launchBoostSec > 0f) 1.0f + 0.45f * min(1f, launchBoostSec / 0.6f) else 1.0f) *
+            (if (isDrafting) 1.07f else 1.0f)
+        if (shiftCutSec > 0f) engineAccel *= 0.18f
+        // wheelspin while the tyres are sliding wastes power
+        engineAccel *= (1f - 0.22f * gripLoss)
         val brakeDecel = 46.0f
         val reverseAccel = 16.0f
 
@@ -219,8 +369,16 @@ class VehiclePhysics(
             }
         }
 
+        val handbrake = canMove && activeInput.handbrake && speedAbs > 3f
+        if (handbrake) {
+            // rear wheels locked: bleeds speed and throws the tail out
+            forwardSpeed = max(0f, forwardSpeed - 13f * dt)
+            targetPitch = max(targetPitch, 0.02f)
+        }
+
         val rollingFriction = if (!activeInput.throttle && !activeInput.brake && !isNitroActive) 5.5f else 1.2f
-        val aeroDrag = 0.0023f * forwardSpeed * abs(forwardSpeed)
+        val dragFactor = if (isDrafting) 0.62f else 1f
+        val aeroDrag = 0.0023f * forwardSpeed * abs(forwardSpeed) * dragFactor
         if (forwardSpeed > 0f) {
             forwardSpeed = max(0f, forwardSpeed - (rollingFriction + aeroDrag) * dt)
         } else if (forwardSpeed < 0f && !activeInput.brake) {
@@ -228,7 +386,7 @@ class VehiclePhysics(
         }
         forwardSpeed = forwardSpeed.coerceIn(maxReverseSpeed, maxForwardSpeed)
 
-        // Smooth progressive steering curve for fluid cornering & lane weaving
+        // ---- steering --------------------------------------------------------------------
         val rawSteer = if (canMove) activeInput.combinedSteer else 0f
         val steerRate = if (abs(rawSteer) > abs(smoothedSteer)) 10.5f else 14.5f
         smoothedSteer = lerp(smoothedSteer, rawSteer, 1f - expDecay(steerRate, dt))
@@ -242,19 +400,83 @@ class VehiclePhysics(
         }
         val steerSign = if (forwardSpeed >= -0.1f) 1f else -1f
         val maxYawRate = 1.68f
-        val yawDelta = steerCmd * steerSign * maxYawRate * speedSteerAuthority * dt
+
+        // Grip scale: weight transfer under braking / lifting while turning loosens the rear
+        var gripScale = 1f
+        if (canMove && activeInput.brake && absSpeed > 30f && abs(steerCmd) > 0.5f) gripScale *= 0.52f
+        if (isNitroActive) gripScale *= 0.92f
+
+        val driftYawBoost = 1f + 0.20f * gripLoss + (if (handbrake) 0.30f else 0f)
+        val yawTarget = steerCmd * steerSign * maxYawRate * speedSteerAuthority * driftYawBoost
+        val yawResponse = lerp(12f, 7.5f, gripLoss)
+        yawRate = lerp(yawRate, yawTarget, 1f - expDecay(yawResponse, dt))
+
+        // Self-aligning torque: the nose is pulled back toward the direction of travel.
+        // Gets stronger when the car is sliding too far sideways so it can't spin forever.
+        val slip = if (forwardSpeed > 4f) atan2(lateralSpeed, forwardSpeed) else 0f
+        val alignBase = 7.5f * (1f - 0.55f * gripLoss)
+        val alignOver = 1f + 6f * max(0f, abs(slip) - 0.7f)
+        val alignSpeedFactor = (absSpeed / 25f).coerceIn(0f, 1f)
+        if (!handbrake) {
+            yawRate += alignBase * alignOver * slip * alignSpeedFactor * dt
+        }
+        val yawDelta = yawRate * dt
         yaw += yawDelta
 
-        val centrifugal = forwardSpeed * (yawDelta / dt) * 0.22f
-        lateralSpeed += centrifugal * dt
-        lateralSpeed *= expDecay(carPreset.gripFactor, dt)
+        // ---- lateral dynamics --------------------------------------------------------------
+        // Rotating the car swings the nose away from the velocity vector -> slip
+        lateralSpeed -= forwardSpeed * yawDelta
+        if (forwardSpeed > 4f) {
+            val slideDrag = abs(lateralSpeed) * (0.10f + 0.20f * gripLoss)
+            forwardSpeed = max(0f, forwardSpeed - slideDrag * dt)
+        }
 
-        steerVisualAngle = lerp(steerVisualAngle, steerCmd * 0.44f, 1f - expDecay(14f, dt))
-        val targetRoll = (-steerCmd * (absSpeed / maxForwardSpeed).coerceIn(0f, 1f) * 0.075f)
+        val slipNow = if (forwardSpeed > 4f) atan2(lateralSpeed, forwardSpeed) else 0f
+        val slipAbs = abs(slipNow)
+        val slideOnset = 0.26f
+        val slideRelease = 0.11f
+        val sliding = gripLoss > 0.5f
+        val gripTarget = when {
+            handbrake -> 1f
+            absSpeed > 20f && slipAbs > slideOnset -> 1f
+            sliding && slipAbs > slideRelease && absSpeed > 14f -> 1f
+            else -> 0f
+        }
+        val gripBlend = if (gripTarget > gripLoss) 14f else 3.4f
+        gripLoss = lerp(gripLoss, gripTarget, 1f - expDecay(gripBlend, dt))
+
+        val effGrip = carPreset.gripFactor * gripScale * lerp(1f, 0.38f, gripLoss)
+        lateralSpeed *= expDecay(effGrip, dt)
+
+        // Hard clamp: never let the car travel fully sideways
+        if (forwardSpeed > 4f) {
+            val maxLat = forwardSpeed * 1.15f
+            lateralSpeed = lateralSpeed.coerceIn(-maxLat, maxLat)
+        }
+        slipAngle = if (forwardSpeed > 4f) atan2(lateralSpeed, forwardSpeed) else 0f
+
+        // ---- visual body motion ------------------------------------------------------------
+        val slipVisual = slipAngle.coerceIn(-0.6f, 0.6f)
+        val steerVisualTarget = lerp(steerCmd * 0.44f, slipVisual, gripLoss * 0.85f)
+        steerVisualAngle = lerp(steerVisualAngle, steerVisualTarget, 1f - expDecay(14f, dt))
+        val lateralG = (forwardSpeed * yawRate / 55f).coerceIn(-1f, 1f)
+        val targetRoll = -lateralG * 0.085f
         bodyRollRad = lerp(bodyRollRad, targetRoll, 1f - expDecay(10f, dt))
         bodyPitchRad = lerp(bodyPitchRad, targetPitch, 1f - expDecay(10f, dt))
         wheelSpinRad = (wheelSpinRad + (forwardSpeed / 0.36f) * dt) % (2f * PI.toFloat())
 
+        // ---- tyre slip (skid marks, smoke, squeal) --------------------------------------------
+        val slipTerm = ((slipAbs - 0.07f) / 0.30f).coerceIn(0f, 1f) * (absSpeed / 22f).coerceIn(0f, 1f)
+        val lockupTerm = if (isBraking && forwardSpeed > 26f) ((forwardSpeed - 26f) / 40f).coerceIn(0f, 1f) * 0.6f else 0f
+        val launchTerm = if (activeInput.throttle && absSpeed < 14f && (isNitroActive || launchBoostSec > 0f)) 0.55f else 0f
+        val handbrakeTerm = if (handbrake) 0.9f else 0f
+        tireSlip = max(max(slipTerm, lockupTerm), max(launchTerm, handbrakeTerm))
+        if (!canMove) tireSlip = max(tireSlip, 0.4f)
+
+        updateGearbox(dt, activeInput, maxForwardSpeed)
+        updateDrift(dt, canMove)
+
+        // ---- integrate position ------------------------------------------------------------
         val forwardX = sin(yaw)
         val forwardZ = -cos(yaw)
         val rightX = cos(yaw)
@@ -263,7 +485,7 @@ class VehiclePhysics(
         x += (forwardX * forwardSpeed + rightX * lateralSpeed) * dt
         z += (forwardZ * forwardSpeed + rightZ * lateralSpeed) * dt
 
-        // Advance road traffic cars
+        // Advance road traffic + rivals
         trafficManager.update(
             dt = dt,
             track = track,
@@ -273,45 +495,20 @@ class VehiclePhysics(
 
         track.projectPointInto(x, z, hintSampleIndex, scratchProjection)
         hintSampleIndex = scratchProjection.sampleIndex
+        trackSampleIndex = hintSampleIndex
         y = lerp(y, scratchProjection.centerY, 1f - expDecay(24f, dt))
         currentDistance = scratchProjection.distance
         currentLateralMeters = scratchProjection.lateralOffset
 
-        // Vehicle-to-Traffic collisions (Crash & Stop + Continue from where you stopped)
+        // Vehicle-to-vehicle collisions
         if (status == RaceStatus.RACING) {
-            resolveTrafficInteractions(scratchProjection)
+            resolveVehicleInteractions(scratchProjection)
             track.projectPointInto(x, z, hintSampleIndex, scratchProjection)
             currentDistance = scratchProjection.distance
             currentLateralMeters = scratchProjection.lateralOffset
         }
 
-        val carHalfWidth = 1.18f
-        val maxLateral = scratchProjection.roadHalfWidth - carHalfWidth
-        if (abs(scratchProjection.lateralOffset) > maxLateral) {
-            val side = if (scratchProjection.lateralOffset > 0f) 1f else -1f
-            x = scratchProjection.centerX + scratchProjection.rightX * (side * maxLateral)
-            z = scratchProjection.centerZ + scratchProjection.rightZ * (side * maxLateral)
-
-            val relYaw = normalizeAngle(yaw - scratchProjection.headingRad)
-            val approachSpeed = forwardSpeed * sin(relYaw) * side + lateralSpeed * side
-
-            if (approachSpeed > 2.2f && wallHitCooldownSec <= 0f) {
-                wallHits += 1
-                wallHitCooldownSec = 0.45f
-                wallImpactIntensity = (approachSpeed / 12f).coerceIn(0.45f, 1.0f)
-                collisionKind = CollisionKind.BARRIER
-                forwardSpeed = if (approachSpeed > 15f) forwardSpeed * 0.32f else forwardSpeed * 0.80f
-            } else {
-                forwardSpeed *= expDecay(1.2f, dt)
-            }
-
-            val angleDiff = normalizeAngle(scratchProjection.headingRad - yaw)
-            yaw += angleDiff * (1f - expDecay(12f, dt))
-            lateralSpeed = -side * 1.4f
-            lateralOffsetNormalized = side
-        } else {
-            lateralOffsetNormalized = (scratchProjection.lateralOffset / maxLateral).coerceIn(-1f, 1f)
-        }
+        resolveWall(dt)
 
         val kmh = (abs(forwardSpeed) * 3.6f).toInt()
         if (kmh > topSpeedKmh && status == RaceStatus.RACING) {
@@ -320,104 +517,378 @@ class VehiclePhysics(
 
         if (status == RaceStatus.RACING && currentDistance >= track.finishDistance) {
             status = RaceStatus.FINISHED
+            finishTimeSec = elapsedMs / 1000f
+            bankDrift()
         }
     }
 
-    private fun resolveTrafficInteractions(projection: TrackProjection) {
-        val cars = trafficManager.cars
-        for (i in cars.indices) {
-            val other = cars[i]
-            val ds = currentDistance - other.distance
-            val dLat = currentLateralMeters - other.lateralOffset
+    // =========================================================================================
+    // Grid / countdown
+    // =========================================================================================
 
-            if (abs(ds) < 4.3f && abs(dLat) < 2.15f) {
-                val overlapLong = 4.55f - abs(ds)
-                val overlapLat = 2.25f - abs(dLat)
+    /** Returns true when the race is (now) running and the normal step should continue. */
+    private fun stepGrid(dt: Float, input: ControlInput): Boolean {
+        val idleT = 1f - expDecay(10f, dt)
+        steerVisualAngle = lerp(steerVisualAngle, 0f, idleT)
+        bodyRollRad = lerp(bodyRollRad, 0f, idleT)
+        bodyPitchRad = lerp(bodyPitchRad, 0f, idleT)
 
-                if (trafficHitCooldownSec <= 0f && !other.crashed) {
-                    carHits += 1
-                    trafficHitCooldownSec = 0.70f
-                    crashRecoveryTimerSec = 0.55f
-                    wallImpactIntensity = 1.0f
-                    collisionKind = CollisionKind.TRAFFIC
+        if (!countdownActive) {
+            if (!input.hasActiveDriveInput) return false
+            if (sessionConfig.countdownSec <= 0f) {
+                beginRace(input)
+                return true
+            }
+            countdownActive = true
+            countdownRemainingSec = sessionConfig.countdownSec
+            prevThrottleDown = input.throttle
+            throttlePressCountdown = -1f
+        }
 
-                    // Crash brings player car to a stop at the collision point; continue from there!
-                    forwardSpeed = 0f
-                    lateralSpeed = 0f
+        countdownRemainingSec -= dt
+        if (input.throttle && !prevThrottleDown) {
+            throttlePressCountdown = max(0f, countdownRemainingSec)
+        } else if (!input.throttle) {
+            throttlePressCountdown = -1f
+        }
+        prevThrottleDown = input.throttle
+        launchRev = lerp(launchRev, if (input.throttle) 1f else 0f, 1f - expDecay(if (input.throttle) 5f else 8f, dt))
 
-                    // Hit traffic car also crashes to a halt with slight spin & fender separation
-                    other.crashed = true
-                    other.speedMetersPerSec = 0f
-                    other.crashRecoverySec = 4.2f
-                    other.crashSpinRad = if (dLat >= 0f) -0.34f else 0.34f
-                    other.passedByPlayer = true
+        if (countdownRemainingSec > 0f) return false
+        beginRace(input)
+        return true
+    }
 
-                    if (overlapLat < overlapLong * 0.75f) {
-                        val pushSide = if (dLat >= 0f) 1f else -1f
-                        x += projection.rightX * (pushSide * overlapLat)
-                        z += projection.rightZ * (pushSide * overlapLat)
-                    } else {
-                        val pushDir = if (ds <= 0f) 1f else -1f
-                        other.distance = (other.distance + pushDir * 2.6f)
-                            .coerceIn(20f, track.finishDistance - 35f)
-                        val playerBack = max(1.6f, overlapLong - 2.4f)
-                        x -= projection.tangentX * (pushDir * playerBack)
-                        z -= projection.tangentZ * (pushDir * playerBack)
-                    }
-                } else {
-                    // Glancing past a crashed stationary car: push clear laterally without trapping speed at 0
-                    val pushSide = if (dLat >= 0f) 1f else -1f
-                    x += projection.rightX * (pushSide * 0.55f)
-                    z += projection.rightZ * (pushSide * 0.55f)
-                    if (abs(ds) < 3.6f && abs(dLat) < 1.6f) {
-                        forwardSpeed = forwardSpeed.coerceAtMost(14f)
-                    }
-                }
-            } else if (!other.passedByPlayer && !other.crashed && ds in 2.4f..9.0f && abs(dLat) < 3.5f && forwardSpeed > 32f) {
-                other.passedByPlayer = true
-                nearMisses += 1
-                nearMissFlashIntensity = 1.0f
-                nitroNormalized = min(1f, nitroNormalized + 0.16f)
+    private fun beginRace(input: ControlInput) {
+        status = RaceStatus.RACING
+        countdownActive = false
+        countdownRemainingSec = 0f
+        goFlashSec = 0.9f
+        // Perfect launch: throttle was tapped on the final beat and is held at GO
+        launchQuality = if (input.throttle && throttlePressCountdown in 0f..0.9f) {
+            launchBoostSec = 1.6f
+            LaunchQuality.PERFECT
+        } else {
+            LaunchQuality.NONE
+        }
+    }
+
+    // =========================================================================================
+    // Gearbox
+    // =========================================================================================
+
+    private fun rpmForGear(gear: Int, speed: Float, maxSpeed: Float): Float {
+        val top = GEAR_TOP_FRACTION[gear] * maxSpeed
+        return 0.20f + 0.78f * (speed / max(top, 1f))
+    }
+
+    private fun updateGearbox(dt: Float, input: ControlInput, maxForwardSpeed: Float) {
+        val speed = abs(forwardSpeed)
+        val baseMax = sessionConfig.carPreset.maxSpeedMetersPerSec
+        if (forwardSpeed < -0.5f) {
+            gearIndex = 0
+            rpmDisplay = lerp(rpmDisplay, 0.22f + (speed / 16f) * 0.3f, 1f - expDecay(14f, dt))
+            isRevLimiter = false
+            return
+        }
+
+        if (gearCooldownSec <= 0f) {
+            val rpm = rpmForGear(gearIndex, speed, baseMax)
+            if (gearIndex < GEAR_TOP_FRACTION.lastIndex && rpm > 0.945f) {
+                gearIndex++
+                onShift()
+            } else if (gearIndex > 0 && rpmForGear(gearIndex, speed, baseMax) < 0.40f) {
+                gearIndex--
+                onShift()
             }
         }
+
+        var rpmTarget = rpmForGear(gearIndex, speed, baseMax)
+        // free-revving when the car is nearly stationary or the tyres are spinning
+        if (speed < 6f) {
+            rpmTarget = max(rpmTarget, 0.14f + throttleAmount * 0.55f)
+        }
+        rpmTarget += gripLoss * 0.06f * throttleAmount
+        if (shiftCutSec > 0f) rpmTarget -= 0.12f
+
+        isRevLimiter = rpmTarget > 0.985f && throttleAmount > 0.5f
+        val limited = if (isRevLimiter) 0.93f + 0.06f * sin(elapsedMs * 0.09f) else rpmTarget
+        rpmDisplay = lerp(rpmDisplay, limited.coerceIn(0.12f, 0.99f), 1f - expDecay(20f, dt))
     }
+
+    private fun onShift() {
+        shiftCutSec = 0.11f
+        gearCooldownSec = 0.30f
+        shiftCounter++
+    }
+
+    // =========================================================================================
+    // Drift scoring
+    // =========================================================================================
+
+    private fun updateDrift(dt: Float, canMove: Boolean) {
+        val speed = abs(forwardSpeed)
+        val driftingNow = canMove && gripLoss > 0.55f && speed > 20f && abs(slipAngle) > 0.16f
+        if (driftingNow) {
+            driftHoldSec = 0.22f
+        } else {
+            driftHoldSec = max(0f, driftHoldSec - dt)
+        }
+        isDrifting = driftingNow || driftHoldSec > 0f
+
+        if (driftingNow && status == RaceStatus.RACING) {
+            driftIdleSec = 0f
+            driftTimeSec += dt
+            driftPending += speed * abs(slipAngle) * dt * 7f * (1f + driftTimeSec * 0.15f)
+            driftMultiplier = (1 + (driftTimeSec / 2.2f).toInt()).coerceAtMost(5)
+            nitroNormalized = min(1f, nitroNormalized + 0.10f * dt)
+        } else if (driftPending > 0f) {
+            driftIdleSec += dt
+            if (driftIdleSec > 0.7f) bankDrift()
+        }
+    }
+
+    private fun bankDrift() {
+        if (driftPending > 0f) {
+            val banked = (driftPending * driftMultiplier).toInt()
+            driftTotalScore += banked
+            nitroNormalized = min(1f, nitroNormalized + (banked * 0.00012f).coerceAtMost(0.20f))
+        }
+        driftPending = 0f
+        driftMultiplier = 1
+        driftTimeSec = 0f
+        driftIdleSec = 0f
+    }
+
+    private fun loseDrift() {
+        driftPending = 0f
+        driftMultiplier = 1
+        driftTimeSec = 0f
+        driftIdleSec = 0f
+    }
+
+    // =========================================================================================
+    // Drafting
+    // =========================================================================================
+
+    private fun detectDraft(): Boolean {
+        if (forwardSpeed < 38f) return false
+        val cars = trafficManager.cars
+        for (i in cars.indices) {
+            if (isInSlipstream(cars[i])) return true
+        }
+        val rivals = trafficManager.rivals
+        for (i in rivals.indices) {
+            if (isInSlipstream(rivals[i])) return true
+        }
+        return false
+    }
+
+    private fun isInSlipstream(other: TrafficCar): Boolean {
+        val ahead = other.distance - currentDistance
+        return ahead in 5f..30f && abs(other.lateralOffset - currentLateralMeters) < 2.0f && !other.crashed
+    }
+
+    // =========================================================================================
+    // Collisions
+    // =========================================================================================
+
+    private fun resolveWall(dt: Float) {
+        val projection = scratchProjection
+        val carHalfWidth = 1.18f
+        val maxLateral = projection.roadHalfWidth - carHalfWidth
+        if (abs(projection.lateralOffset) <= maxLateral) {
+            lateralOffsetNormalized = (projection.lateralOffset / maxLateral).coerceIn(-1f, 1f)
+            return
+        }
+
+        val side = if (projection.lateralOffset > 0f) 1f else -1f
+        x = projection.centerX + projection.rightX * (side * maxLateral)
+        z = projection.centerZ + projection.rightZ * (side * maxLateral)
+
+        val fx = sin(yaw)
+        val fz = -cos(yaw)
+        val rx = cos(yaw)
+        val rz = sin(yaw)
+        var vwx = fx * forwardSpeed + rx * lateralSpeed
+        var vwz = fz * forwardSpeed + rz * lateralSpeed
+
+        val nx = side * projection.rightX
+        val nz = side * projection.rightZ
+        val approach = vwx * nx + vwz * nz
+
+        isScraping = true
+        scrapeX = x + nx * carHalfWidth
+        scrapeZ = z + nz * carHalfWidth
+        scrapeDirX = projection.tangentX
+        scrapeDirZ = projection.tangentZ
+
+        if (approach > 0f) {
+            val restitution = if (approach > 14f) 0.12f else 0.28f
+            vwx -= (1f + restitution) * approach * nx
+            vwz -= (1f + restitution) * approach * nz
+            // scrape friction on the along-wall component
+            val vn = vwx * nx + vwz * nz
+            val tx = vwx - vn * nx
+            val tz = vwz - vn * nz
+            val loss = (0.03f + approach * 0.0095f).coerceIn(0f, 0.5f)
+            vwx = vn * nx + tx * (1f - loss)
+            vwz = vn * nz + tz * (1f - loss)
+            yawRate += -side * (approach * 0.035f).coerceIn(0f, 0.6f)
+
+            if (approach > 2.2f && wallHitCooldownSec <= 0f) {
+                wallHits += 1
+                wallHitCooldownSec = 0.45f
+                wallImpactIntensity = (approach / 12f).coerceIn(0.45f, 1.0f)
+                collisionKind = CollisionKind.BARRIER
+                registerImpact(scrapeX, scrapeZ, (approach / 14f).coerceIn(0.3f, 1f))
+                loseDrift()
+            }
+        } else {
+            vwx *= expDecay(1.2f, dt)
+            vwz *= expDecay(1.2f, dt)
+        }
+
+        // a gentle torsional spring brings the nose back parallel to the wall
+        val angleDiff = normalizeAngle(projection.headingRad - yaw)
+        yawRate += angleDiff * 14f * dt
+
+        forwardSpeed = vwx * fx + vwz * fz
+        lateralSpeed = vwx * rx + vwz * rz
+        lateralOffsetNormalized = side
+    }
+
+    private fun resolveVehicleInteractions(projection: TrackProjection) {
+        val cars = trafficManager.cars
+        for (i in cars.indices) interactWith(cars[i], projection)
+        val rivals = trafficManager.rivals
+        for (i in rivals.indices) interactWith(rivals[i], projection)
+    }
+
+    private fun interactWith(other: TrafficCar, projection: TrackProjection) {
+        val ds = currentDistance - other.distance
+        val dLat = currentLateralMeters - other.lateralOffset
+
+        if (abs(ds) < 4.3f && abs(dLat) < 2.15f) {
+            val overlapLong = 4.55f - abs(ds)
+            val overlapLat = 2.25f - abs(dLat)
+
+            if (trafficHitCooldownSec <= 0f && !other.crashed) {
+                carHits += 1
+                trafficHitCooldownSec = 0.70f
+                crashRecoveryTimerSec = 0.30f
+                collisionKind = CollisionKind.TRAFFIC
+                loseDrift()
+
+                val fx = sin(yaw)
+                val fz = -cos(yaw)
+                val rx = cos(yaw)
+                val rz = sin(yaw)
+                val vwx = fx * forwardSpeed + rx * lateralSpeed
+                val vwz = fz * forwardSpeed + rz * lateralSpeed
+                var along = vwx * projection.tangentX + vwz * projection.tangentZ
+                var lat = vwx * projection.rightX + vwz * projection.rightZ
+
+                val isSideSwipe = overlapLat < overlapLong * 0.75f
+                val kickSign = if (dLat >= 0f) 1f else -1f
+                var closing: Float
+
+                if (isSideSwipe) {
+                    closing = max(0f, -kickSign * lat)
+                    lat = kickSign * max(2.2f, closing * 0.35f)
+                    along *= 0.92f
+                    x += projection.rightX * (kickSign * overlapLat)
+                    z += projection.rightZ * (kickSign * overlapLat)
+                    other.targetLateralOffset = (other.lateralOffset - kickSign * 3.4f)
+                        .coerceIn(-(track.location.roadHalfWidth - 1.6f), track.location.roadHalfWidth - 1.6f)
+                    other.speedMetersPerSec *= 0.85f
+                    other.crashRecoverySec = if (other.isRival) 1.2f else 1.8f
+                } else if (ds <= 0f) {
+                    // we ran into the back of it: keep a share of the closing speed, shove it forward
+                    closing = max(0f, along - other.speedMetersPerSec)
+                    along = other.speedMetersPerSec + closing * 0.30f
+                    other.speedMetersPerSec = min(other.speedMetersPerSec + closing * 0.60f, max(along + 8f, 10f))
+                    val playerBack = max(1.6f, overlapLong - 2.4f)
+                    x -= projection.tangentX * playerBack
+                    z -= projection.tangentZ * playerBack
+                    other.crashRecoverySec = if (other.isRival) 2.0f else 3.2f
+                } else {
+                    // we were hit from behind / pushed past it
+                    closing = max(0f, other.speedMetersPerSec - along)
+                    along += closing * 0.5f
+                    other.speedMetersPerSec *= 0.8f
+                    other.crashRecoverySec = if (other.isRival) 1.4f else 2.2f
+                }
+
+                other.crashed = true
+                other.crashSpinRad = -kickSign * 0.34f
+                other.passedByPlayer = true
+
+                val nvx = projection.tangentX * along + projection.rightX * lat
+                val nvz = projection.tangentZ * along + projection.rightZ * lat
+                forwardSpeed = nvx * fx + nvz * fz
+                lateralSpeed = nvx * rx + nvz * rz
+
+                yawRate += kickSign * closing.coerceIn(6f, 40f) * 0.045f
+                wallImpactIntensity = (0.55f + closing / 40f).coerceIn(0.6f, 1.0f)
+                registerImpact(
+                    (x + other.x) * 0.5f,
+                    (z + other.z) * 0.5f,
+                    (closing / 30f).coerceIn(0.35f, 1f),
+                )
+            } else {
+                // Glancing past a crashed / just-hit car: push clear without trapping speed at 0
+                val pushSide = if (dLat >= 0f) 1f else -1f
+                x += projection.rightX * (pushSide * 0.55f)
+                z += projection.rightZ * (pushSide * 0.55f)
+                if (abs(ds) < 3.6f && abs(dLat) < 1.6f) {
+                    forwardSpeed = forwardSpeed.coerceAtMost(max(other.speedMetersPerSec + 6f, 12f))
+                }
+            }
+        } else if (!other.isRival && !other.passedByPlayer && !other.crashed &&
+            ds in 2.4f..9.0f && abs(dLat) < 3.5f && forwardSpeed > 32f
+        ) {
+            other.passedByPlayer = true
+            nearMisses += 1
+            nearMissFlashIntensity = 1.0f
+            nitroNormalized = min(1f, nitroNormalized + 0.16f)
+        }
+    }
+
+    private fun registerImpact(ix: Float, iz: Float, strength: Float) {
+        impactCounter++
+        lastImpactX = ix
+        lastImpactZ = iz
+        lastImpactStrength = strength
+    }
+
+    // =========================================================================================
+    // Telemetry
+    // =========================================================================================
 
     fun toTelemetry(bestTimeMs: Long?, isNewRecord: Boolean): RaceTelemetry {
         val kmh = (abs(forwardSpeed) * 3.6f).toInt()
-        val maxKmh = (sessionConfig.carPreset.maxSpeedMetersPerSec * 3.6f).toInt()
-        val gear = when {
-            forwardSpeed < -0.5f -> 0
-            kmh < 42 -> 1
-            kmh < 90 -> 2
-            kmh < 142 -> 3
-            kmh < 194 -> 4
-            kmh < 244 -> 5
-            else -> 6
-        }
-        val gearFloor = when (gear) {
-            0, 1 -> 0f
-            2 -> 42f
-            3 -> 90f
-            4 -> 142f
-            5 -> 194f
-            else -> 244f
-        }
-        val gearCeil = when (gear) {
-            0 -> 60f
-            1 -> 45f
-            2 -> 94f
-            3 -> 146f
-            4 -> 198f
-            5 -> 248f
-            else -> maxKmh.toFloat() + 18f
-        }
-        val rpm = if (status == RaceStatus.READY && kmh == 0) {
-            0.14f
+        val gearDisplay = if (forwardSpeed < -0.5f) 0 else gearIndex + 1
+        val rpm = if (status == RaceStatus.READY) {
+            if (countdownActive) {
+                // revving on the grid with a limiter bounce
+                val rev = 0.14f + launchRev * 0.74f
+                if (launchRev > 0.9f) 0.86f + 0.05f * sin(countdownRemainingSec * 38f) else rev
+            } else {
+                0.14f
+            }
         } else {
-            (0.22f + ((kmh - gearFloor) / (gearCeil - gearFloor).coerceAtLeast(1f)) * 0.76f)
-                .coerceIn(0.15f, 0.99f)
+            rpmDisplay
         }
         val progress = ((currentDistance - 12f) / (track.finishDistance - 12f)).coerceIn(0f, 1f)
+        val finished = status == RaceStatus.FINISHED
+        val racers = 1 + trafficManager.rivals.size
+        val position = trafficManager.playerPosition(
+            playerDistance = currentDistance,
+            playerFinished = finished,
+            playerFinishSec = finishTimeSec,
+            finishDistance = track.finishDistance,
+        )
 
         return RaceTelemetry(
             status = status,
@@ -428,7 +899,7 @@ class VehiclePhysics(
             speedKmh = kmh,
             topSpeedKmh = topSpeedKmh.coerceAtLeast(kmh),
             rpmNormalized = rpm,
-            gear = gear,
+            gear = gearDisplay,
             nitroNormalized = nitroNormalized,
             isNitroActive = isNitroActive,
             isCrashedStop = crashRecoveryTimerSec > 0f,
@@ -446,6 +917,22 @@ class VehiclePhysics(
             wallImpactIntensity = wallImpactIntensity,
             collisionKind = collisionKind,
             lateralOffsetNormalized = lateralOffsetNormalized,
+            countdownSec = if (status == RaceStatus.READY && countdownActive) max(0f, countdownRemainingSec) else 0f,
+            showGo = goFlashSec > 0f,
+            launchQuality = launchQuality,
+            isDrifting = isDrifting,
+            slipAngleDeg = Math.toDegrees(slipAngle.toDouble()).toFloat(),
+            driftPendingScore = (driftPending * driftMultiplier).toInt(),
+            driftTotalScore = driftTotalScore,
+            driftMultiplier = driftMultiplier,
+            isDrafting = isDrafting,
+            racePosition = position,
+            racerCount = racers,
+            throttleNormalized = throttleAmount,
+            tireSlip = tireSlip,
+            gearShiftCounter = shiftCounter,
+            isRevLimiter = isRevLimiter,
+            isScraping = isScraping,
         )
     }
 
@@ -463,5 +950,10 @@ class VehiclePhysics(
         while (a > PI) a -= (2.0 * PI).toFloat()
         while (a < -PI) a += (2.0 * PI).toFloat()
         return a
+    }
+
+    companion object {
+        /** Top speed of each gear as a fraction of the car's top speed. */
+        private val GEAR_TOP_FRACTION = floatArrayOf(0.20f, 0.36f, 0.54f, 0.72f, 0.88f, 1.0f)
     }
 }

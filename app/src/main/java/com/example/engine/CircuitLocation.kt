@@ -47,9 +47,9 @@ enum class CircuitLocation(
         id = "lagos_coastal",
         title = "Coastal Road",
         cityCountry = "Lagos, Nigeria",
-        subtitle = "Sunlit Atlantic Seawall & Lagoon Bridge",
+        subtitle = "Golden-Hour Atlantic Seawall & Lagoon Bridge",
         difficultyLabel = "PRO",
-        finishDistanceMeters = 1450f,
+        finishDistanceMeters = 5200f,
         roadHalfWidth = 9.4f,
         previewResId = R.drawable.img_lagos_coastal_1796757056947,
         theme3D = LocationTheme3D(
@@ -78,9 +78,9 @@ enum class CircuitLocation(
         id = "tokyo_wangan",
         title = "Wangan Bay Express",
         cityCountry = "Tokyo, Japan",
-        subtitle = "Sunlit Bay Skyway & Rainbow Span",
+        subtitle = "Midnight Bay Skyway & Neon Rainbow Span",
         difficultyLabel = "FAST",
-        finishDistanceMeters = 1500f,
+        finishDistanceMeters = 5600f,
         roadHalfWidth = 9.0f,
         previewResId = R.drawable.img_tokyo_wangan_1796757056453,
         theme3D = LocationTheme3D(
@@ -109,9 +109,9 @@ enum class CircuitLocation(
         id = "monaco_riviera",
         title = "Riviera Harbor",
         cityCountry = "Monte Carlo, Monaco",
-        subtitle = "Sunny Harbor Chicanes & Yacht Quay",
+        subtitle = "Blue-Hour Harbor Chicanes & Yacht Quay",
         difficultyLabel = "TECH",
-        finishDistanceMeters = 1350f,
+        finishDistanceMeters = 4400f,
         roadHalfWidth = 8.8f,
         previewResId = R.drawable.img_monaco_riviera_1796757055966,
         theme3D = LocationTheme3D(
@@ -140,9 +140,9 @@ enum class CircuitLocation(
         id = "dubai_strip",
         title = "Sheikh Zayed Strip",
         cityCountry = "Dubai, UAE",
-        subtitle = "Golden Sunlit Desert Skyline",
+        subtitle = "Desert Dusk Skyline & Glowing Towers",
         difficultyLabel = "HYPER",
-        finishDistanceMeters = 1600f,
+        finishDistanceMeters = 6000f,
         roadHalfWidth = 9.8f,
         previewResId = R.drawable.img_dubai_strip_1796757057187,
         theme3D = LocationTheme3D(
@@ -173,10 +173,11 @@ enum class GameMode(
     val title: String,
     val subtitle: String,
     val trafficCount: Int,
+    val rivalCount: Int = 0,
 ) {
-    CIRCUIT_SPRINT("Circuit Sprint", "Balanced highway traffic", 14),
-    TRAFFIC_DODGE("Traffic Rush", "Heavy road traffic & near-misses", 24),
-    TIME_ATTACK("Time Attack", "Light traffic record run", 7),
+    CIRCUIT_SPRINT("Circuit Sprint", "Race 5 rivals through city traffic", 12, 5),
+    TRAFFIC_DODGE("Traffic Rush", "Heavy road traffic & near-misses", 26, 0),
+    TIME_ATTACK("Time Attack", "Light traffic record run", 7, 0),
 }
 
 enum class CarPreset(

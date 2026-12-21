@@ -9,44 +9,47 @@ import com.example.engine.RaceTelemetry
 import kotlin.concurrent.thread
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.sin
 
+/**
+ * Fully synthesised racing audio (no asset files):
+ *  - V8-style engine from firing-frequency harmonics with cylinder burble, load-dependent growl and a
+ *    rev limiter bounce
+ *  - turbo spool whistle with blow-off valve on throttle lift, gear-shift pops and exhaust crackle
+ *  - tyre squeal driven by the physics tyre-slip value, wind noise that rises with speed
+ *  - NOS roar, crash impacts, near-miss whoosh, countdown beeps and finish fanfare
+ */
 class RaceAudioEngine {
 
-    @Volatile
-    private var running: Boolean = false
+    @Volatile private var running: Boolean = false
+    @Volatile private var active: Boolean = false
+    @Volatile private var muted: Boolean = false
 
-    @Volatile
-    private var active: Boolean = false
+    @Volatile private var targetRpm: Float = 0.14f
+    @Volatile private var targetThrottle: Float = 0f
+    @Volatile private var targetSpeedKmh: Int = 0
+    @Volatile private var nitroActive: Boolean = false
+    @Volatile private var tireSlip: Float = 0f
+    @Volatile private var revLimiter: Boolean = false
+    @Volatile private var scraping: Boolean = false
+    @Volatile private var paused: Boolean = false
 
-    @Volatile
-    private var muted: Boolean = false
-
-    @Volatile
-    private var targetRpm: Float = 0.14f
-
-    @Volatile
-    private var targetSpeedKmh: Int = 0
-
-    @Volatile
-    private var nitroActive: Boolean = false
-
-    @Volatile
-    private var screechIntensity: Float = 0f
-
-    @Volatile
-    private var crashBurstGain: Float = 0f
-
-    @Volatile
-    private var nearMissChimeGain: Float = 0f
-
-    @Volatile
-    private var finishChimeGain: Float = 0f
+    // one-shot event requests, consumed by the audio thread
+    @Volatile private var crashBurstGain: Float = 0f
+    @Volatile private var nearMissGain: Float = 0f
+    @Volatile private var finishChimeGain: Float = 0f
+    @Volatile private var shiftPopGain: Float = 0f
+    @Volatile private var beepFreq: Float = 0f
+    @Volatile private var beepLongRequested: Boolean = false
 
     private var lastWallHits = 0
     private var lastCarHits = 0
     private var lastNearMisses = 0
+    private var lastShiftCounter = 0
     private var lastStatus = RaceStatus.READY
+    private var lastCountdownCeil = 0
+    private var lastShowGo = false
     private var audioThread: Thread? = null
 
     fun start() {
@@ -74,6 +77,7 @@ class RaceAudioEngine {
             lastWallHits = 0
             lastCarHits = 0
             lastNearMisses = 0
+            lastShiftCounter = telemetry.gearShiftCounter
         }
 
         if (telemetry.carHits > lastCarHits || telemetry.wallHits > lastWallHits) {
@@ -82,27 +86,37 @@ class RaceAudioEngine {
         lastCarHits = telemetry.carHits
         lastWallHits = telemetry.wallHits
 
-        if (telemetry.nearMisses > lastNearMisses) {
-            nearMissChimeGain = 0.85f
-        }
+        if (telemetry.nearMisses > lastNearMisses) nearMissGain = 0.85f
         lastNearMisses = telemetry.nearMisses
+
+        if (telemetry.gearShiftCounter != lastShiftCounter) {
+            if (telemetry.throttleNormalized > 0.4f) shiftPopGain = 0.55f
+            lastShiftCounter = telemetry.gearShiftCounter
+        }
 
         if (lastStatus != RaceStatus.FINISHED && telemetry.status == RaceStatus.FINISHED) {
             finishChimeGain = 1.0f
         }
         lastStatus = telemetry.status
 
-        targetRpm = if (telemetry.status == RaceStatus.PAUSED) 0.08f else telemetry.rpmNormalized
+        // Grid countdown beeps: 3-2-1 low, GO high
+        val cd = if (telemetry.countdownSec > 0f) ceil(telemetry.countdownSec).toInt() else 0
+        if (cd != lastCountdownCeil && cd in 1..3) beepFreq = 440f
+        lastCountdownCeil = cd
+        if (telemetry.showGo && !lastShowGo) {
+            beepFreq = 880f
+            beepLongRequested = true
+        }
+        lastShowGo = telemetry.showGo
+
+        paused = telemetry.status == RaceStatus.PAUSED
+        targetRpm = if (paused) 0.08f else telemetry.rpmNormalized
+        targetThrottle = if (paused) 0f else telemetry.throttleNormalized
         targetSpeedKmh = telemetry.speedKmh
         nitroActive = telemetry.isNitroActive && telemetry.status == RaceStatus.RACING
-
-        val hardTurn = steerMagnitude > 0.55f && telemetry.speedKmh > 68
-        val hardBrake = telemetry.isBraking && telemetry.speedKmh > 75
-        screechIntensity = when {
-            telemetry.status != RaceStatus.RACING -> 0f
-            hardTurn || hardBrake -> ((telemetry.speedKmh - 55f) / 160f).coerceIn(0.25f, 0.9f)
-            else -> 0f
-        }
+        revLimiter = telemetry.isRevLimiter
+        scraping = telemetry.isScraping && telemetry.speedKmh > 20
+        tireSlip = if (telemetry.status == RaceStatus.RACING) telemetry.tireSlip else 0f
     }
 
     fun release() {
@@ -116,7 +130,7 @@ class RaceAudioEngine {
     }
 
     private fun runAudioLoop() {
-        val sampleRate = 22050
+        val sampleRate = 44100
         val chunkSamples = 512
         val minBufBytes = AudioTrack.getMinBufferSize(
             sampleRate,
@@ -140,20 +154,49 @@ class RaceAudioEngine {
                         .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                         .build(),
                 )
-                .setBufferSizeInBytes(maxOf(minBufBytes, chunkSamples * 4))
+                .setBufferSizeInBytes(maxOf(minBufBytes, chunkSamples * 2 * 4))
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
         } catch (_: Throwable) {
             return
         }
 
+        val twoPi = 2.0 * PI
         val buffer = ShortArray(chunkSamples)
-        var phaseMain = 0.0
-        var phaseSub = 0.0
-        var phaseTurbo = 0.0
-        var phaseChime = 0.0
-        var smoothRpm = 0.14f
+
+        var firePhase = 0.0
+        var turboPhase = 0.0
+        var squealPhase = 0.0
+        var whinePhase = 0.0
+        var beepPhase = 0.0
+        var chimePhase = 0.0
+        var sweepPhase = 0.0
+
+        var rpm = 0.14
+        var throttle = 0.0
+        var boost = 0.0
+        var windLevel = 0.0
+        var nitroLevel = 0.0
+        var squealLevel = 0.0
+        var lowNoise = 0.0
+        var windNoise = 0.0
+        var hpPrev = 0.0
+        var hpOut = 0.0
+        var rumbleNoise = 0.0
         var noiseSeed = 0x13579BDF
+
+        var bovGain = 0.0
+        var popGain = 0.0
+        var crashGain = 0.0
+        var missGain = 0.0
+        var finishGain = 0.0
+        var beepSamplesLeft = 0
+        var beepTotal = 1
+        var beepHz = 0.0
+        var prevThrottleTarget = 0.0
+        var limiterPhase = 0.0
+        var crackle = 0.0
+        var sampleCounter = 0L
 
         try {
             track.play()
@@ -165,75 +208,154 @@ class RaceAudioEngine {
                     continue
                 }
 
-                smoothRpm += (targetRpm - smoothRpm) * 0.15f
-                val baseFreq = 42.0 + smoothRpm * 145.0 + (if (nitroActive) 22.0 else 0.0)
-                val turboFreq = 320.0 + smoothRpm * 620.0
+                // Consume one-shot requests
+                if (crashBurstGain > 0f) { crashGain = crashBurstGain.toDouble(); crashBurstGain = 0f }
+                if (nearMissGain > 0f) { missGain = nearMissGain.toDouble(); nearMissGain = 0f }
+                if (finishChimeGain > 0f) { finishGain = finishChimeGain.toDouble(); finishChimeGain = 0f }
+                if (shiftPopGain > 0f) { popGain = shiftPopGain.toDouble(); shiftPopGain = 0f }
+                if (beepFreq > 0f) {
+                    beepHz = beepFreq.toDouble()
+                    beepTotal = if (beepLongRequested) (sampleRate * 0.45).toInt() else (sampleRate * 0.14).toInt()
+                    beepSamplesLeft = beepTotal
+                    beepLongRequested = false
+                    beepFreq = 0f
+                }
 
-                val crashLocal = crashBurstGain
-                val screechLocal = screechIntensity
-                val nearMissLocal = nearMissChimeGain
-                val finishLocal = finishChimeGain
+                val rpmTarget = targetRpm.toDouble()
+                val throttleTarget = targetThrottle.toDouble()
+                val speedNorm = (targetSpeedKmh / 300.0).coerceIn(0.0, 1.2)
+                val slipTarget = tireSlip.toDouble()
+                val nitroTarget = if (nitroActive) 1.0 else 0.0
+                val limiter = revLimiter
+                val scrape = scraping
 
-                crashBurstGain *= 0.86f
-                if (crashBurstGain < 0.01f) crashBurstGain = 0f
-                nearMissChimeGain *= 0.88f
-                if (nearMissChimeGain < 0.01f) nearMissChimeGain = 0f
-                finishChimeGain *= 0.94f
-                if (finishChimeGain < 0.01f) finishChimeGain = 0f
+                // Blow-off valve when the driver lifts off at high boost
+                if (prevThrottleTarget > 0.6 && throttleTarget < 0.25 && rpm > 0.45) {
+                    bovGain = 0.55
+                    crackle = 0.9
+                }
+                prevThrottleTarget = throttleTarget
 
                 for (i in 0 until chunkSamples) {
-                    phaseMain += 2.0 * PI * baseFreq / sampleRate
-                    phaseSub += 2.0 * PI * (baseFreq * 0.5) / sampleRate
-                    phaseTurbo += 2.0 * PI * turboFreq / sampleRate
-                    phaseChime += 2.0 * PI * 660.0 / sampleRate
+                    sampleCounter++
 
-                    if (phaseMain > 2.0 * PI) phaseMain -= 2.0 * PI
-                    if (phaseSub > 2.0 * PI) phaseSub -= 2.0 * PI
-                    if (phaseTurbo > 2.0 * PI) phaseTurbo -= 2.0 * PI
-                    if (phaseChime > 2.0 * PI) phaseChime -= 2.0 * PI
+                    // control-rate smoothing per sample
+                    rpm += (rpmTarget - rpm) * 0.0011
+                    throttle += (throttleTarget - throttle) * 0.0018
+                    boost += ((throttle * rpm * rpm) - boost) * (if (throttle * rpm * rpm > boost) 0.00035 else 0.0009)
+                    windLevel += (speedNorm * speedNorm - windLevel) * 0.0006
+                    nitroLevel += (nitroTarget - nitroLevel) * 0.0012
+                    squealLevel += (slipTarget - squealLevel) * (if (slipTarget > squealLevel) 0.0030 else 0.0012)
 
-                    // Fast LCG pseudo-noise for exhaust crackle, screech, and crash crunch
                     noiseSeed = noiseSeed * 1664525 + 1013904223
                     val white = ((noiseSeed shr 16) and 0xFFFF) / 32768.0 - 1.0
+                    lowNoise += (white - lowNoise) * 0.10
+                    windNoise += (white - windNoise) * 0.035
+                    rumbleNoise += (white - rumbleNoise) * 0.012
+                    hpOut = 0.92 * (hpOut + white - hpPrev)
+                    hpPrev = white
 
-                    // Engine harmonics (deep V8/V12 rumble + mid-range roar)
-                    val engineWave =
-                        0.45 * sin(phaseMain) +
-                        0.28 * sin(phaseMain * 2.0) +
-                        0.15 * sin(phaseMain * 3.0) +
-                        0.26 * sin(phaseSub)
+                    // ---------------- engine ----------------
+                    val crankRpm = 900.0 + rpm * 7300.0
+                    val fireHz = crankRpm / 60.0 * 4.0 // V8: 4 firing events per crank revolution
+                    firePhase += twoPi * fireHz / sampleRate
+                    if (firePhase > twoPi * 64.0) firePhase -= twoPi * 64.0
 
-                    val engineGain = 0.14 + (targetSpeedKmh / 320.0).coerceIn(0.0, 0.22)
-                    var sample = engineWave * engineGain
+                    val load = 0.30 + 0.70 * throttle
+                    val burble = 0.80 + 0.20 * sin(firePhase * 0.25) // cylinder imbalance
+                    var engine =
+                        sin(firePhase) * 0.50 +
+                        sin(firePhase * 2.0 + 0.6) * 0.34 * (0.5 + load) +
+                        sin(firePhase * 3.0 + 1.1) * 0.22 * load +
+                        sin(firePhase * 4.0 + 0.2) * 0.14 +
+                        sin(firePhase * 6.0 + 2.0) * 0.10 * load +
+                        sin(firePhase * 0.5) * 0.30
+                    engine *= burble
+                    // bounce the level when sitting on the limiter
+                    if (limiter) {
+                        limiterPhase += twoPi * 17.0 / sampleRate
+                        engine *= if (sin(limiterPhase) > 0.2) 1.0 else 0.25
+                    }
+                    var sample = engine * (0.10 + 0.15 * load)
 
-                    // Turbo / NOS jet roar
-                    if (nitroActive) {
-                        sample += (0.12 * sin(phaseTurbo) + 0.16 * white)
+                    // intake / exhaust roar
+                    sample += lowNoise * (0.03 + 0.10 * throttle) * (0.4 + rpm)
+                    // gear whine
+                    whinePhase += twoPi * (500.0 + rpm * 2200.0) / sampleRate
+                    sample += sin(whinePhase) * 0.012 * speedNorm
+
+                    // turbo whistle
+                    turboPhase += twoPi * (1500.0 + boost * 6200.0) / sampleRate
+                    sample += sin(turboPhase) * boost * 0.07
+                    // blow-off valve + exhaust crackle on lift
+                    if (bovGain > 0.01) {
+                        sample += hpOut * bovGain * 0.20
+                        bovGain *= 0.99991
+                    }
+                    if (crackle > 0.02) {
+                        if ((noiseSeed ushr 20) % 2200 == 0) sample += white * 0.55 * crackle
+                        crackle *= 0.99995
+                    }
+                    // shift pop
+                    if (popGain > 0.01) {
+                        sample += (white * 0.25 + sin(sampleCounter * 0.011) * 0.30) * popGain
+                        popGain *= 0.9990
                     }
 
-                    // Tire screech
-                    if (screechLocal > 0.05f) {
-                        val squeal = sin(phaseTurbo * 2.4) * 0.55 + white * 0.45
-                        sample += squeal * screechLocal * 0.16
+                    // wind + road rumble
+                    sample += windNoise * windLevel * 0.55
+                    sample += rumbleNoise * speedNorm * 0.20
+
+                    // NOS roar
+                    if (nitroLevel > 0.01) {
+                        sample += (hpOut * 0.5 + lowNoise * 0.6) * nitroLevel * 0.13
+                        sample += sin(turboPhase * 0.5) * nitroLevel * 0.03
                     }
 
-                    // Crash impact crunch & low-end boom
-                    if (crashLocal > 0.02f) {
-                        val boom = sin(phaseSub * 0.65) * 0.55 + white * 0.75
-                        sample += boom * crashLocal * 0.45
+                    // tyre squeal (frequency-modulated tone + grit)
+                    if (squealLevel > 0.03) {
+                        squealPhase += twoPi * (760.0 + squealLevel * 520.0 + speedNorm * 160.0) / sampleRate
+                        val squeal = sin(squealPhase + lowNoise * 4.0) * 0.6 + hpOut * 0.4
+                        sample += squeal * squealLevel * 0.12
                     }
 
-                    // Near-miss whoosh & finish fanfare chord
-                    if (nearMissLocal > 0.02f) {
-                        sample += sin(phaseChime * 1.25) * nearMissLocal * 0.18
-                    }
-                    if (finishLocal > 0.02f) {
-                        val chord = sin(phaseChime) + 0.7 * sin(phaseChime * 1.25) + 0.6 * sin(phaseChime * 1.5)
-                        sample += chord * finishLocal * 0.14
+                    // wall scrape
+                    if (scrape) {
+                        sample += hpOut * 0.12 + lowNoise * 0.08
                     }
 
-                    val clamped = (sample.coerceIn(-0.95, 0.95) * Short.MAX_VALUE).toInt()
-                    buffer[i] = clamped.toShort()
+                    // collisions
+                    if (crashGain > 0.02) {
+                        sample += (lowNoise * 1.2 + white * 0.5 + sin(sampleCounter * 0.0045) * 0.8) * crashGain * 0.35
+                        crashGain *= 0.99985
+                    }
+
+                    // near-miss whoosh (falling sweep)
+                    if (missGain > 0.02) {
+                        sweepPhase += twoPi * (300.0 + missGain * 1300.0) / sampleRate
+                        sample += (sin(sweepPhase) * 0.4 + windNoise * 0.9) * missGain * 0.16
+                        missGain *= 0.99965
+                    }
+
+                    // countdown beeps
+                    if (beepSamplesLeft > 0) {
+                        beepPhase += twoPi * beepHz / sampleRate
+                        val env = (beepSamplesLeft.toDouble() / beepTotal).coerceIn(0.0, 1.0)
+                        sample += sin(beepPhase) * 0.22 * minOf(1.0, env * 6.0)
+                        beepSamplesLeft--
+                    }
+
+                    // finish fanfare
+                    if (finishGain > 0.02) {
+                        chimePhase += twoPi * 660.0 / sampleRate
+                        val chord = sin(chimePhase) + 0.7 * sin(chimePhase * 1.25) + 0.6 * sin(chimePhase * 1.5)
+                        sample += chord * finishGain * 0.12
+                        finishGain *= 0.99993
+                    }
+
+                    // gentle soft-clip so loud overlaps never harshly distort
+                    val clipped = sample / (1.0 + abs(sample) * 0.9)
+                    buffer[i] = (clipped.coerceIn(-0.97, 0.97) * Short.MAX_VALUE).toInt().toShort()
                 }
 
                 track.write(buffer, 0, buffer.size)
@@ -247,4 +369,5 @@ class RaceAudioEngine {
             }
         }
     }
+
 }

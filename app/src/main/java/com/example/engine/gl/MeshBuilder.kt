@@ -76,6 +76,9 @@ class MeshBuilder(initialFloats: Int = 16384) {
     private var data = FloatArray(initialFloats)
     private var size = 0
 
+    /** Added to vertex alpha; values above 0 mark the geometry as self-illuminated (see shader). */
+    var emissive: Float = 0f
+
     fun build(): Mesh {
         val trimmed = data.copyOf(size)
         return Mesh(trimmed, size / Mesh.FLOATS_PER_VERTEX)
@@ -163,15 +166,18 @@ class MeshBuilder(initialFloats: Int = 16384) {
         data[idx + 6] = r
         data[idx + 7] = g
         data[idx + 8] = b
-        data[idx + 9] = a
+        data[idx + 9] = a + emissive
         size = idx + Mesh.FLOATS_PER_VERTEX
     }
 
     companion object {
-        fun buildSkyDomeMesh(theme: LocationTheme3D): Mesh {
+        const val GROUND_HALF_EXTENT = 1100f
+        const val GROUND_GRID_SPACING = 55f
+
+        fun buildSkyDomeMesh(atmosphere: Atmosphere): Mesh {
             val mb = MeshBuilder(4096)
-            val top = theme.skyTopColor
-            val hor = theme.skyHorizonColor
+            val top = atmosphere.skyTop
+            val hor = atmosphere.skyHorizon
             val radius = 520f
             val height = 210f
             val segs = 28
@@ -187,8 +193,8 @@ class MeshBuilder(initialFloats: Int = 16384) {
             return mb.build()
         }
 
-        fun buildTrackSurfaceMesh(track: TrackDefinition): Mesh {
-            val mb = MeshBuilder(262144)
+        fun buildTrackSurfaceMesh(track: TrackDefinition, fromIndex: Int = 0, toIndex: Int = track.samples.lastIndex): Mesh {
+            val mb = MeshBuilder(98304)
             val samples = track.samples
             val theme = track.location.theme3D
             val asphalt = theme.asphaltColor
@@ -196,7 +202,7 @@ class MeshBuilder(initialFloats: Int = 16384) {
             val rightCurb = theme.rightCurbColor
             val barrier = theme.barrierColor
 
-            for (i in 0 until samples.lastIndex) {
+            for (i in fromIndex until toIndex.coerceAtMost(samples.lastIndex)) {
                 val a = samples[i]
                 val b = samples[i + 1]
                 val hw = a.roadHalfWidth
@@ -254,13 +260,19 @@ class MeshBuilder(initialFloats: Int = 16384) {
                 }
             }
 
-            addFinishLineStripes(mb, track.sampleAtDistance(18f), isFinish = false)
-            addFinishLineStripes(mb, track.sampleAtDistance(track.finishDistance), isFinish = true)
+            val startIdx = (18f / track.segmentLength).toInt()
+            val finishIdx = (track.finishDistance / track.segmentLength).toInt()
+            if (startIdx in fromIndex until toIndex) {
+                addFinishLineStripes(mb, track.sampleAtDistance(18f), isFinish = false)
+            }
+            if (finishIdx in fromIndex until toIndex) {
+                addFinishLineStripes(mb, track.sampleAtDistance(track.finishDistance), isFinish = true)
+            }
             return mb.build()
         }
 
-        fun buildLocationSceneryMesh(track: TrackDefinition): Mesh {
-            val mb = MeshBuilder(131072)
+        fun buildLocationSceneryMesh(track: TrackDefinition, fromIndex: Int = 0, toIndex: Int = track.samples.lastIndex): Mesh {
+            val mb = MeshBuilder(65536)
             val samples = track.samples
             val theme = track.location.theme3D
             val leftNeon = theme.leftNeonColor
@@ -270,13 +282,15 @@ class MeshBuilder(initialFloats: Int = 16384) {
             val accentA = theme.towerAccentA
             val accentB = theme.towerAccentB
 
-            for (i in 0 until samples.lastIndex) {
+            for (i in fromIndex until toIndex.coerceAtMost(samples.lastIndex)) {
                 val a = samples[i]
                 val b = samples[i + 1]
                 val hw = a.roadHalfWidth
 
+                mb.emissive = 1.1f
                 addStripQuad(mb, a, b, -hw - 0.24f, -hw - 0.05f, 0.97f, 0.97f, leftNeon[0], leftNeon[1], leftNeon[2])
                 addStripQuad(mb, a, b, hw + 0.05f, hw + 0.24f, 0.97f, 0.97f, rightNeon[0], rightNeon[1], rightNeon[2])
+                mb.emissive = 0f
 
                 if (i > 0 && i % 16 == 0 && a.distance < track.finishDistance - 15f) {
                     val leftX = a.x - a.rightX * (hw + 0.85f)
@@ -286,8 +300,10 @@ class MeshBuilder(initialFloats: Int = 16384) {
 
                     mb.addBox(leftX, a.y + 3.4f, leftZ, 0.16f, 3.4f, 0.16f, 0.66f, 0.70f, 0.76f)
                     mb.addBox(rightX, a.y + 3.4f, rightZ, 0.16f, 3.4f, 0.16f, 0.66f, 0.70f, 0.76f)
+                    mb.emissive = 1.3f
                     mb.addBox(leftX + a.rightX * 0.9f, a.y + 6.7f, leftZ + a.rightZ * 0.9f, 0.95f, 0.12f, 0.22f, 0.95f, 0.95f, 0.85f)
                     mb.addBox(rightX - a.rightX * 0.9f, a.y + 6.7f, rightZ - a.rightZ * 0.9f, 0.95f, 0.12f, 0.22f, 0.95f, 0.95f, 0.85f)
+                    mb.emissive = 0f
 
                     when (theme.sceneryStyle) {
                         SceneryStyle.LAGOS_COASTAL -> {
@@ -306,7 +322,7 @@ class MeshBuilder(initialFloats: Int = 16384) {
                                 addSkyscraper(mb, tx, -2f, tz, 5.2f, th, towerBase, towerWin, if (i % 64 == 0) accentA else accentB)
                             }
 
-                            if (i == 192 || i == 288) {
+                            if (i % 256 == 192) {
                                 addSuspensionBridgeTower(mb, a, hw, accentB, accentA)
                             }
                         }
@@ -317,7 +333,7 @@ class MeshBuilder(initialFloats: Int = 16384) {
                             if (i % 48 == 0) {
                                 addHighwaySignGantry(mb, a, hw, accentA)
                             }
-                            if (i == 208 || i == 304) {
+                            if (i % 256 == 208) {
                                 addSuspensionBridgeTower(mb, a, hw, accentA, accentB)
                             }
                         }
@@ -345,27 +361,40 @@ class MeshBuilder(initialFloats: Int = 16384) {
                 }
             }
 
-            addGantryArch(mb, track.sampleAtDistance(18f), 0.12f, 0.78f, 0.96f)
-            addGantryArch(mb, track.sampleAtDistance(track.finishDistance), 1.0f, 0.76f, 0.08f)
+            val startIdx = (18f / track.segmentLength).toInt()
+            val finishIdx = (track.finishDistance / track.segmentLength).toInt()
+            if (startIdx in fromIndex until toIndex) {
+                mb.emissive = 0.8f
+                addGantryArch(mb, track.sampleAtDistance(18f), 0.12f, 0.78f, 0.96f)
+                mb.emissive = 0f
+            }
+            if (finishIdx in fromIndex until toIndex) {
+                mb.emissive = 0.8f
+                addGantryArch(mb, track.sampleAtDistance(track.finishDistance), 1.0f, 0.76f, 0.08f)
+                mb.emissive = 0f
+            }
 
             return mb.build()
         }
 
+        /** Ground plane + grid centred on the origin; the renderer re-centres it on the camera each frame. */
         fun buildGroundGridMesh(theme: LocationTheme3D): Mesh {
-            val mb = MeshBuilder(4096)
+            val mb = MeshBuilder(32768)
             val g = theme.groundColor
             val grid = theme.gridColor
+            val half = GROUND_HALF_EXTENT
             mb.addQuad(
-                -700f, -2.5f, 300f,
-                950f, -2.5f, 300f,
-                950f, -2.5f, -2000f,
-                -700f, -2.5f, -2000f,
+                -half, -2.5f, half,
+                half, -2.5f, half,
+                half, -2.5f, -half,
+                -half, -2.5f, -half,
                 g[0], g[1], g[2],
             )
-            var z = 200f
-            while (z >= -1900f) {
-                mb.addQuad(-650f, -2.42f, z + 0.18f, 900f, -2.42f, z + 0.18f, 900f, -2.42f, z - 0.18f, -650f, -2.42f, z - 0.18f, grid[0], grid[1], grid[2])
-                z -= 55f
+            val cells = (half / GROUND_GRID_SPACING).toInt()
+            for (k in -cells..cells) {
+                val c = k * GROUND_GRID_SPACING
+                mb.addQuad(-half, -2.42f, c + 0.18f, half, -2.42f, c + 0.18f, half, -2.42f, c - 0.18f, -half, -2.42f, c - 0.18f, grid[0], grid[1], grid[2])
+                mb.addQuad(c - 0.18f, -2.42f, half, c + 0.18f, -2.42f, half, c + 0.18f, -2.42f, -half, c - 0.18f, -2.42f, -half, grid[0], grid[1], grid[2])
             }
             return mb.build()
         }
@@ -407,8 +436,10 @@ class MeshBuilder(initialFloats: Int = 16384) {
             mb.addBox(-1.10f, 1.17f, 1.92f, 0.03f, 0.13f, 0.30f, trim[0], trim[1], trim[2])
             mb.addBox(1.10f, 1.17f, 1.92f, 0.03f, 0.13f, 0.30f, trim[0], trim[1], trim[2])
 
+            mb.emissive = 1.6f
             mb.addBox(-0.68f, 0.46f, -2.30f, 0.18f, 0.06f, 0.04f, 0.96f, 0.98f, 1.0f)
             mb.addBox(0.68f, 0.46f, -2.30f, 0.18f, 0.06f, 0.04f, 0.96f, 0.98f, 1.0f)
+            mb.emissive = 0f
             mb.addBox(0f, 0.26f, 2.18f, 0.88f, 0.09f, 0.12f, 0.07f, 0.08f, 0.10f)
             mb.addBox(-0.46f, 0.28f, 2.24f, 0.11f, 0.08f, 0.14f, 0.78f, 0.82f, 0.88f)
             mb.addBox(0.46f, 0.28f, 2.24f, 0.11f, 0.08f, 0.14f, 0.78f, 0.82f, 0.88f)
@@ -509,9 +540,12 @@ class MeshBuilder(initialFloats: Int = 16384) {
             crownColor: FloatArray,
         ) {
             mb.addBox(x, baseY + height * 0.5f, z, halfWidth, height * 0.5f, halfWidth, wallColor[0], wallColor[1], wallColor[2])
+            mb.emissive = 0.75f
             mb.addBox(x, baseY + height * 0.55f, z, halfWidth + 0.12f, height * 0.34f, halfWidth * 0.72f, windowColor[0], windowColor[1], windowColor[2])
             mb.addBox(x, baseY + height * 0.55f, z, halfWidth * 0.72f, height * 0.34f, halfWidth + 0.12f, windowColor[0], windowColor[1], windowColor[2])
+            mb.emissive = 1.2f
             mb.addBox(x, baseY + height - 0.45f, z, halfWidth + 0.2f, 0.45f, halfWidth + 0.2f, crownColor[0], crownColor[1], crownColor[2])
+            mb.emissive = 0f
         }
 
         private fun addHighwaySignGantry(mb: MeshBuilder, s: TrackSample, hw: Float, accent: FloatArray) {
@@ -522,7 +556,9 @@ class MeshBuilder(initialFloats: Int = 16384) {
             mb.addBox(lx, s.y + 3.6f, lz, 0.24f, 3.6f, 0.24f, 0.62f, 0.66f, 0.72f)
             mb.addBox(rx, s.y + 3.6f, rz, 0.24f, 3.6f, 0.24f, 0.62f, 0.66f, 0.72f)
             mb.addQuad(lx, s.y + 6.3f, lz, rx, s.y + 6.3f, rz, rx, s.y + 7.2f, rz, lx, s.y + 7.2f, lz, 0.10f, 0.38f, 0.24f)
+            mb.emissive = 0.9f
             mb.addQuad(rx, s.y + 6.3f, rz, lx, s.y + 6.3f, lz, lx, s.y + 7.2f, lz, rx, s.y + 7.2f, rz, accent[0], accent[1], accent[2])
+            mb.emissive = 0f
         }
 
         private fun addPalmTree(mb: MeshBuilder, x: Float, baseY: Float, z: Float) {
@@ -552,8 +588,10 @@ class MeshBuilder(initialFloats: Int = 16384) {
 
             mb.addBox(lx, s.y + 14f, lz, 0.70f, 14f, 0.70f, 0.84f, 0.86f, 0.90f)
             mb.addBox(rx, s.y + 14f, rz, 0.70f, 14f, 0.70f, 0.84f, 0.86f, 0.90f)
+            mb.emissive = 1.4f
             mb.addBox(lx, s.y + 27.5f, lz, 0.78f, 0.95f, 0.78f, accentLeft[0], accentLeft[1], accentLeft[2])
             mb.addBox(rx, s.y + 27.5f, rz, 0.78f, 0.95f, 0.78f, accentRight[0], accentRight[1], accentRight[2])
+            mb.emissive = 0f
             mb.addQuad(lx, s.y + 22f, lz, rx, s.y + 22f, rz, rx, s.y + 23.4f, rz, lx, s.y + 23.4f, lz, 0.90f, 0.92f, 0.96f)
 
             val cableOffsets = floatArrayOf(18f, 34f, -18f, -34f)

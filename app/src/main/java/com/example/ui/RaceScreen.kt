@@ -152,6 +152,9 @@ fun RaceScreen(
                     AndroidKeyEvent.KEYCODE_SPACE, AndroidKeyEvent.KEYCODE_SHIFT_LEFT -> {
                         viewModel.setNitro(isDown); true
                     }
+                    AndroidKeyEvent.KEYCODE_E, AndroidKeyEvent.KEYCODE_SHIFT_RIGHT -> {
+                        viewModel.setHandbrake(isDown); true
+                    }
                     else -> false
                 }
             },
@@ -196,6 +199,7 @@ private fun RaceHudHost(viewModel: RaceViewModel) {
         onSteerLeft = viewModel::setSteerLeft,
         onSteerRight = viewModel::setSteerRight,
         onNitro = viewModel::setNitro,
+        onHandbrake = viewModel::setHandbrake,
         onPause = viewModel::pauseRace,
         onResume = viewModel::resumeRace,
         onRestart = viewModel::restartRace,
@@ -222,6 +226,7 @@ fun RaceHudOverlay(
     onToggleTilt: () -> Unit,
     soundMuted: Boolean = false,
     onNitro: (Boolean) -> Unit = {},
+    onHandbrake: (Boolean) -> Unit = {},
     onToggleSound: () -> Unit = {},
     onBackToMenu: () -> Unit = {},
     onChangeCircuit: () -> Unit = onBackToMenu,
@@ -324,6 +329,8 @@ fun RaceHudOverlay(
             }
         }
 
+        RaceExtrasOverlay(telemetry = telemetry)
+
         // Launch prompt, collision crash-stop alert, or near-miss badge
         Column(
             modifier = Modifier
@@ -332,7 +339,7 @@ fun RaceHudOverlay(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             AnimatedVisibility(
-                visible = telemetry.status == RaceStatus.READY,
+                visible = telemetry.status == RaceStatus.READY && telemetry.countdownSec <= 0f,
                 enter = fadeIn(),
                 exit = fadeOut(),
             ) {
@@ -492,17 +499,30 @@ fun RaceHudOverlay(
                     horizontalAlignment = Alignment.End,
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    TouchControlPad(
-                        label = stringResource(R.string.control_nitro),
-                        icon = Icons.Rounded.LocalFireDepartment,
-                        contentDescription = stringResource(R.string.cd_nitro),
-                        tag = "nitro_button",
-                        active = inputState.nitro || telemetry.isNitroActive,
-                        accentColor = ApexGold,
-                        width = brakeWidth + gasWidth + controlGap,
-                        height = 48.dp,
-                        onPressChanged = onNitro,
-                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(controlGap)) {
+                        TouchControlPad(
+                            label = stringResource(R.string.control_handbrake),
+                            icon = Icons.Rounded.Refresh,
+                            contentDescription = stringResource(R.string.cd_handbrake),
+                            tag = "handbrake_button",
+                            active = inputState.handbrake || telemetry.isDrifting,
+                            accentColor = ElectricCyan,
+                            width = brakeWidth,
+                            height = 48.dp,
+                            onPressChanged = onHandbrake,
+                        )
+                        TouchControlPad(
+                            label = stringResource(R.string.control_nitro),
+                            icon = Icons.Rounded.LocalFireDepartment,
+                            contentDescription = stringResource(R.string.cd_nitro),
+                            tag = "nitro_button",
+                            active = inputState.nitro || telemetry.isNitroActive,
+                            accentColor = ApexGold,
+                            width = gasWidth,
+                            height = 48.dp,
+                            onPressChanged = onNitro,
+                        )
+                    }
 
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(controlGap),
@@ -729,6 +749,28 @@ fun RaceHudOverlay(
                                     label = stringResource(R.string.stat_traffic_hits),
                                     value = "${telemetry.carHits} / ${telemetry.wallHits}",
                                     accent = if (telemetry.carHits + telemetry.wallHits == 0) MintGrip else CrimsonRedline,
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (telemetry.racerCount > 1) {
+                                Box(modifier = Modifier.weight(1f)) {
+                                    StatBadgeRow(
+                                        label = stringResource(R.string.stat_position),
+                                        value = "${ordinalLabel(telemetry.racePosition)} / ${telemetry.racerCount}",
+                                        accent = if (telemetry.racePosition == 1) ApexGold else ElectricCyan,
+                                    )
+                                }
+                            }
+                            Box(modifier = Modifier.weight(1f)) {
+                                StatBadgeRow(
+                                    label = stringResource(R.string.stat_drift_score),
+                                    value = telemetry.driftTotalScore.toString(),
+                                    accent = ElectricCyan,
                                 )
                             }
                         }

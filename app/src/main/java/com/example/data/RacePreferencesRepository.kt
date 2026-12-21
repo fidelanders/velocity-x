@@ -25,7 +25,8 @@ class RacePreferencesRepository(private val context: Context) {
     private val selectedModeKey = stringPreferencesKey("selected_mode_name")
 
     private fun bestTimeKey(location: CircuitLocation) =
-        longPreferencesKey("best_time_${location.id}_ms")
+        // v2: tracks are ~3.5x longer, so old short-track records must not carry over
+        longPreferencesKey("best_time_v2_${location.id}_ms")
 
     val bestTimesByLocationFlow: Flow<Map<CircuitLocation, Long>> = context.raceDataStore.data.map { prefs ->
         buildMap {

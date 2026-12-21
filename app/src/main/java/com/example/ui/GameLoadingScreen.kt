@@ -179,7 +179,7 @@ fun GameLoadingScreen(
                     color = TitaniumText,
                 )
                 Text(
-                    text = "${uiState.selectedMode.title.uppercase()}  •  ${location.finishDistanceMeters.toInt()}M SUNLIT RUN",
+                    text = "${uiState.selectedMode.title.uppercase()}  •  ${location.finishDistanceMeters.toInt()}M RACE",
                     style = MaterialTheme.typography.bodyLarge,
                     color = SteelMuted,
                 )

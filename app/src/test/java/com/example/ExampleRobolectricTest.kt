@@ -169,6 +169,7 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("brake_button").assertIsDisplayed()
         composeRule.onNodeWithTag("throttle_button").assertIsDisplayed()
         composeRule.onNodeWithTag("nitro_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("handbrake_button").assertIsDisplayed()
         composeRule.onNodeWithTag("mute_button").assertIsDisplayed()
         composeRule.onNodeWithTag("restart_button").assertIsDisplayed()
         composeRule.onNodeWithTag("pause_button").assertIsDisplayed()

@@ -246,6 +246,10 @@ class RaceViewModel(application: Application) : AndroidViewModel(application), S
         updateControl { it.copy(nitro = pressed) }
     }
 
+    fun setHandbrake(pressed: Boolean) {
+        updateControl { it.copy(handbrake = pressed) }
+    }
+
     fun toggleTiltSteer() {
         if (!hasAccelerometer) return
         viewModelScope.launch {

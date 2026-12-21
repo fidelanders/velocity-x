@@ -603,7 +603,7 @@ fun CircuitSelectionScreen(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
-                                        text = "${mode.trafficCount} ROAD CARS",
+                                        text = if (mode.rivalCount > 0) "${mode.rivalCount} RIVALS • ${mode.trafficCount} ROAD CARS" else "${mode.trafficCount} ROAD CARS",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = SteelMuted,
                                         maxLines = 1,

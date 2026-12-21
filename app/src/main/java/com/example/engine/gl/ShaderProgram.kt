@@ -17,6 +17,14 @@ class ShaderProgram {
     val uFogNearFarLoc: Int
     val uSunColorLoc: Int
     val uSkyColorLoc: Int
+    val uSunDirLoc: Int
+    val uAmbientSkyLoc: Int
+    val uAmbientGroundLoc: Int
+    val uGlowLoc: Int
+    val uHeadPosLoc: Int
+    val uHeadDirLoc: Int
+    val uHeadStrengthLoc: Int
+    val uExposureLoc: Int
 
     init {
         val vertexShader = compileShader(GLES20.GL_VERTEX_SHADER, VERTEX_SHADER_SRC)
@@ -49,6 +57,14 @@ class ShaderProgram {
         uFogNearFarLoc = GLES20.glGetUniformLocation(programId, "uFogNearFar")
         uSunColorLoc = GLES20.glGetUniformLocation(programId, "uSunColor")
         uSkyColorLoc = GLES20.glGetUniformLocation(programId, "uSkyColor")
+        uSunDirLoc = GLES20.glGetUniformLocation(programId, "uSunDir")
+        uAmbientSkyLoc = GLES20.glGetUniformLocation(programId, "uAmbientSky")
+        uAmbientGroundLoc = GLES20.glGetUniformLocation(programId, "uAmbientGround")
+        uGlowLoc = GLES20.glGetUniformLocation(programId, "uGlow")
+        uHeadPosLoc = GLES20.glGetUniformLocation(programId, "uHeadPos")
+        uHeadDirLoc = GLES20.glGetUniformLocation(programId, "uHeadDir")
+        uHeadStrengthLoc = GLES20.glGetUniformLocation(programId, "uHeadStrength")
+        uExposureLoc = GLES20.glGetUniformLocation(programId, "uExposure")
     }
 
     fun use() {
@@ -92,7 +108,11 @@ class ShaderProgram {
         """
 
         private const val FRAGMENT_SHADER_SRC = """
+            #ifdef GL_FRAGMENT_PRECISION_HIGH
+            precision highp float;
+            #else
             precision mediump float;
+            #endif
 
             uniform vec4 uColorTint;
             uniform float uEmissive;
@@ -102,6 +122,14 @@ class ShaderProgram {
             uniform vec2 uFogNearFar;
             uniform vec3 uSunColor;
             uniform vec3 uSkyColor;
+            uniform vec3 uSunDir;
+            uniform vec3 uAmbientSky;
+            uniform vec3 uAmbientGround;
+            uniform float uGlow;
+            uniform vec3 uHeadPos;
+            uniform vec3 uHeadDir;
+            uniform float uHeadStrength;
+            uniform float uExposure;
 
             varying vec3 vWorldPos;
             varying vec3 vWorldNormal;
@@ -109,18 +137,17 @@ class ShaderProgram {
 
             void main() {
                 vec3 baseColor = vColor.rgb * uColorTint.rgb;
+                // Vertex alpha above 1.0 encodes self-illumination (neon, windows, lamps)
+                float emi = max(vColor.a - 1.0, 0.0);
+                float alpha = min(vColor.a, 1.0) * uColorTint.a;
                 vec3 normal = normalize(vWorldNormal);
 
-                // Bright high-angle sunlit illumination + sky/ground hemisphere bounce
-                vec3 sunDir = normalize(vec3(0.42, 0.86, 0.28));
-                float ndotl = max(dot(normal, sunDir), 0.0);
+                float ndotl = max(dot(normal, uSunDir), 0.0);
                 float hemi = normal.y * 0.5 + 0.5;
-                vec3 groundBounce = vec3(0.28, 0.30, 0.34);
-                vec3 ambient = mix(groundBounce, uSkyColor * 0.72 + vec3(0.18), hemi);
+                vec3 ambient = mix(uAmbientGround, uAmbientSky, hemi);
 
-                // Crisp glossy Blinn-Phong sun reflection + Fresnel metallic paint rim
                 vec3 viewDir = normalize(uCameraPos - vWorldPos);
-                vec3 halfVec = normalize(sunDir + viewDir);
+                vec3 halfVec = normalize(uSunDir + viewDir);
                 float spec = pow(max(dot(normal, halfVec), 0.0), 36.0) * 0.75 * uSpecularStrength;
                 float fresnel = pow(1.0 - max(dot(normal, viewDir), 0.0), 3.0) * 0.28 * uSpecularStrength;
 
@@ -128,14 +155,24 @@ class ShaderProgram {
                     + uSunColor * spec
                     + uSkyColor * fresnel;
 
-                vec3 finalColor = mix(litColor, baseColor * (1.0 + uEmissive * 0.35), clamp(uEmissive, 0.0, 1.0));
+                // Player headlight cone washing over road, barriers and traffic
+                if (uHeadStrength > 0.001) {
+                    vec3 toFrag = vWorldPos - uHeadPos;
+                    float d = length(toFrag);
+                    float cosA = dot(toFrag / max(d, 0.001), uHeadDir);
+                    float cone = smoothstep(0.84, 0.985, cosA) * (1.0 - smoothstep(10.0, 95.0, d)) * uHeadStrength;
+                    float facing = 0.35 + max(dot(normal, -uHeadDir), 0.0) * 0.6 + max(normal.y, 0.0) * 0.5;
+                    litColor += baseColor * vec3(1.0, 0.93, 0.78) * cone * facing * 1.7;
+                }
 
-                // Smooth daylight aerial haze
+                vec3 finalColor = mix(litColor, baseColor * (1.0 + uEmissive * 0.35), clamp(uEmissive, 0.0, 1.0));
+                finalColor += baseColor * emi * uGlow * 1.4;
+
                 float dist = length(uCameraPos - vWorldPos);
                 float fogFactor = clamp((dist - uFogNearFar.x) / (uFogNearFar.y - uFogNearFar.x), 0.0, 1.0);
                 vec3 fogged = mix(finalColor, uFogColor, fogFactor * fogFactor);
 
-                gl_FragColor = vec4(fogged, vColor.a * uColorTint.a);
+                gl_FragColor = vec4(fogged * uExposure, alpha);
             }
         """
     }

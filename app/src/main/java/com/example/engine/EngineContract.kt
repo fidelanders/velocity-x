@@ -22,6 +22,7 @@ data class ControlInput(
     val steerRight: Boolean = false,
     val nitro: Boolean = false,
     val analogSteer: Float = 0f,
+    val handbrake: Boolean = false,
 ) {
     val combinedSteer: Float
         get() {
@@ -30,7 +31,8 @@ data class ControlInput(
         }
 
     val hasActiveDriveInput: Boolean
-        get() = throttle || brake || steerLeft || steerRight || nitro || kotlin.math.abs(analogSteer) > 0.12f
+        get() = throttle || brake || steerLeft || steerRight || nitro || handbrake ||
+            kotlin.math.abs(analogSteer) > 0.12f
 }
 
 data class RaceSessionConfig(
@@ -38,7 +40,15 @@ data class RaceSessionConfig(
     val gameMode: GameMode = GameMode.CIRCUIT_SPRINT,
     val carPreset: CarPreset = CarPreset.PHANTOM_GT,
     val trackSeed: Long = System.nanoTime(),
+    /** Grid countdown (3-2-1-GO) before the race starts. 0 starts the race on first input. */
+    val countdownSec: Float = 3f,
 )
+
+/** Result of the standing start: a well-timed throttle tap on the final countdown beat earns a boost. */
+enum class LaunchQuality {
+    NONE,
+    PERFECT,
+}
 
 data class RaceTelemetry(
     val status: RaceStatus = RaceStatus.READY,
@@ -67,6 +77,29 @@ data class RaceTelemetry(
     val wallImpactIntensity: Float = 0f,
     val collisionKind: CollisionKind = CollisionKind.NONE,
     val lateralOffsetNormalized: Float = 0f,
+    // --- Need-for-Speed style additions -------------------------------------------------
+    /** Seconds left on the grid countdown, 0 when not counting down. */
+    val countdownSec: Float = 0f,
+    /** True for ~0.9s after GO so the HUD can flash "GO!". */
+    val showGo: Boolean = false,
+    val launchQuality: LaunchQuality = LaunchQuality.NONE,
+    val isDrifting: Boolean = false,
+    val slipAngleDeg: Float = 0f,
+    /** Drift points currently being built (lost on a crash, banked when the drift ends cleanly). */
+    val driftPendingScore: Int = 0,
+    val driftTotalScore: Int = 0,
+    val driftMultiplier: Int = 1,
+    val isDrafting: Boolean = false,
+    /** 1-based race position (1 = leading). Always 1 when there are no rivals. */
+    val racePosition: Int = 1,
+    val racerCount: Int = 1,
+    val throttleNormalized: Float = 0f,
+    /** 0..1 how hard the tyres are sliding (drives smoke, skid marks and squeal). */
+    val tireSlip: Float = 0f,
+    /** Increments on every gear change so audio / HUD can react to the shift. */
+    val gearShiftCounter: Int = 0,
+    val isRevLimiter: Boolean = false,
+    val isScraping: Boolean = false,
 )
 
 interface GameEngineBridge {

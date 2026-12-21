@@ -102,6 +102,30 @@ class TrackDefinition(
         out.roadHalfWidth = a.roadHalfWidth + (b.roadHalfWidth - a.roadHalfWidth) * t
     }
 
+    /** Signed heading change per meter (positive = turning right) averaged over [window] meters ahead. */
+    fun curvatureAt(s: Float, window: Float = 10f): Float {
+        val i0 = (s / segmentLength).toInt().coerceIn(0, samples.lastIndex - 1)
+        val i1 = ((s + window) / segmentLength).toInt().coerceIn(i0 + 1, samples.lastIndex)
+        val dh = samples[i1].headingRad - samples[i0].headingRad
+        return dh / ((i1 - i0) * segmentLength)
+    }
+
+    /** Largest absolute curvature in [from, from + lookAhead]; the AI uses it to pick corner speeds. */
+    fun maxCurvatureAhead(from: Float, lookAhead: Float): Float {
+        var best = 0f
+        var d = from
+        val end = from + lookAhead
+        while (d <= end) {
+            val c = kotlin.math.abs(curvatureAt(d, 12f))
+            if (c > best) best = c
+            d += 10f
+        }
+        return best
+    }
+
+    val chunkCount: Int
+        get() = (samples.lastIndex + CHUNK_SAMPLES - 1) / CHUNK_SAMPLES
+
     fun sampleAtDistance(s: Float): TrackSample {
         val tmp = MutableTrackSample()
         sampleAtDistanceInto(s, tmp)
@@ -204,6 +228,9 @@ class TrackDefinition(
     }
 
     companion object {
+        /** Number of 2.5m samples per streamed mesh chunk (160m of road). */
+        const val CHUNK_SAMPLES = 64
+
         fun forLocation(
             location: CircuitLocation,
             seed: Long = System.nanoTime(),
@@ -315,20 +342,22 @@ class TrackDefinition(
             finishDistance: Float,
             rng: Random,
         ): List<ElevationHill> {
-            val hills = ArrayList<ElevationHill>(3)
-            val bridgeStart = 320f + rng.nextFloat() * 240f
-            val bridgeLen = 340f + rng.nextFloat() * 140f
+            val hills = ArrayList<ElevationHill>(10)
             val maxRise = when (location) {
-                CircuitLocation.LAGOS_COASTAL -> 5.8f + rng.nextFloat() * 2.2f
-                CircuitLocation.TOKYO_WANGAN -> 4.8f + rng.nextFloat() * 2.4f
-                CircuitLocation.MONACO_RIVIERA -> 4.5f + rng.nextFloat() * 2.5f
-                CircuitLocation.DUBAI_STRIP -> 3.0f + rng.nextFloat() * 2.0f
+                CircuitLocation.LAGOS_COASTAL -> 5.8f
+                CircuitLocation.TOKYO_WANGAN -> 5.0f
+                CircuitLocation.MONACO_RIVIERA -> 6.5f
+                CircuitLocation.DUBAI_STRIP -> 3.4f
             }
-            hills.add(ElevationHill(bridgeStart, (bridgeStart + bridgeLen).coerceAtMost(finishDistance - 140f), maxRise))
-
-            val secondStart = bridgeStart + bridgeLen + 40f
-            if (secondStart < finishDistance - 260f) {
-                hills.add(ElevationHill(secondStart, finishDistance - 90f, 1.8f + rng.nextFloat() * 2.2f))
+            // A rolling series of crests and dips (bridges, flyovers, hill climbs) instead of a single bump.
+            var cursor = 260f + rng.nextFloat() * 160f
+            while (cursor < finishDistance - 420f) {
+                val len = 320f + rng.nextFloat() * 260f
+                val end = (cursor + len).coerceAtMost(finishDistance - 160f)
+                if (end - cursor < 200f) break
+                val rise = maxRise * (0.45f + rng.nextFloat() * 0.65f)
+                hills.add(ElevationHill(cursor, end, rise))
+                cursor = end + 90f + rng.nextFloat() * 260f
             }
             return hills
         }
