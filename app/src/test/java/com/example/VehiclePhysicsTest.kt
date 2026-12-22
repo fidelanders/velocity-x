@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.engine.CarCustomization
 import com.example.engine.CarPreset
 import com.example.engine.CircuitLocation
 import com.example.engine.ControlInput
@@ -314,5 +315,130 @@ class VehiclePhysicsTest {
             lead.lateralOffset = min(max(lead.lateralOffset, -3f), 3f)
         }
         assertTrue("Expected to pick up a slipstream", drafted || physics.forwardSpeed < 38f)
+    }
+
+    @Test
+    fun customizationUpgradesBoostTopSpeedAndAcceleration() {
+        val stock = VehiclePhysics(
+            RaceSessionConfig(
+                location = CircuitLocation.LAGOS_COASTAL,
+                gameMode = GameMode.TIME_ATTACK,
+                carPreset = CarPreset.WILDKING_V8,
+                trackSeed = 99L,
+                countdownSec = 0f,
+                customization = CarCustomization(engineLv = 1, gripLv = 1, nitroLv = 1, strengthLv = 1),
+            ),
+        )
+        val upgraded = VehiclePhysics(
+            RaceSessionConfig(
+                location = CircuitLocation.LAGOS_COASTAL,
+                gameMode = GameMode.TIME_ATTACK,
+                carPreset = CarPreset.WILDKING_V8,
+                trackSeed = 99L,
+                countdownSec = 0f,
+                customization = CarCustomization(engineLv = 5, gripLv = 5, nitroLv = 5, strengthLv = 5),
+            ),
+        )
+
+        repeat(150) {
+            stock.step(1f / 60f, ControlInput(throttle = true))
+            upgraded.step(1f / 60f, ControlInput(throttle = true))
+        }
+
+        assertTrue(
+            "Upgraded Wildking should be faster (${upgraded.forwardSpeed} vs ${stock.forwardSpeed})",
+            upgraded.forwardSpeed > stock.forwardSpeed * 1.05f,
+        )
+    }
+
+    @Test
+    fun collectingCoinIncrementsCountAndScore() {
+        val physics = VehiclePhysics(config(seed = 12L))
+        // Step straight to speed first so we cleanly cross the coin line
+        repeat(60) { physics.step(1f / 60f, drive(physics)) }
+
+        val target = physics.coins.first()
+        target.collected = false
+        target.distance = physics.currentDistance + 6f
+        target.lateralOffset = physics.toTelemetry(null, false).lateralOffsetNormalized *
+            (physics.track.location.roadHalfWidth - 1.5f)
+
+        repeat(45) {
+            physics.step(1f / 60f, drive(physics))
+        }
+
+        assertTrue("Expected player to collect coin (coins=${physics.coinsCollected})", physics.coinsCollected >= 1)
+        assertTrue("Expected score to reflect coin bonus (score=${physics.score})", physics.score >= 25)
+    }
+
+    @Test
+    fun trafficCollisionDecrementsLivesWithoutEndingRace() {
+        val physics = VehiclePhysics(config(mode = GameMode.TRAFFIC_DODGE, seed = 55L))
+        assertEquals(3, physics.livesLeft)
+
+        val lead = physics.trafficManager.cars.first()
+        lead.distance = 85f
+        lead.lateralOffset = 0f
+        lead.targetLateralOffset = 0f
+        lead.speedMetersPerSec = 18f
+
+        for (step in 0 until 320) {
+            if (physics.carHits == 0) {
+                lead.lateralOffset = 0f
+                lead.targetLateralOffset = 0f
+            }
+            physics.step(1f / 60f, drive(physics))
+        }
+
+        assertTrue("Expected collision with traffic car", physics.carHits >= 1)
+        assertTrue("Expected livesLeft to drop below 3, was ${physics.livesLeft}", physics.livesLeft < 3)
+        assertEquals("Race should continue after hit", RaceStatus.RACING, physics.status)
+    }
+
+    @Test
+    fun idleGridSteerTurnsFrontWheelsImmediatelyOnTilt() {
+        val physics = VehiclePhysics(config(countdown = 3f))
+        assertEquals(RaceStatus.READY, physics.status)
+
+        repeat(25) {
+            physics.step(1f / 60f, ControlInput(analogSteer = 0.85f))
+        }
+
+        assertTrue(
+            "Expected front wheels to rotate even while idle on grid, got ${physics.steerVisualAngle}",
+            physics.steerVisualAngle > 0.25f,
+        )
+        assertEquals(0f, physics.forwardSpeed, 0.001f)
+    }
+
+    @Test
+    fun cameraModesCycleAndLagosApexUsesGoldLivery() {
+        val modes = com.example.engine.CameraMode.entries
+        assertEquals(4, modes.size)
+        assertEquals(com.example.engine.CameraMode.CHASE, modes[0])
+        assertEquals(com.example.engine.CameraMode.CLOSE, modes[1])
+        assertEquals(com.example.engine.CameraMode.HOOD, modes[2])
+        assertEquals(com.example.engine.CameraMode.SHOW, modes[3])
+
+        val gold = CarPreset.LAGOS_APEX.bodyColorRgb
+        assertTrue("Expected Lagos Apex to use sunlit gold livery", gold[0] > 0.85f && gold[1] > 0.65f && gold[2] < 0.25f)
+    }
+
+    @Test
+    fun liveCarSwapPreservesDistanceAndRaceStatus() {
+        val physics = VehiclePhysics(config(car = CarPreset.PHANTOM_GT))
+        repeat(60) { physics.step(1f / 60f, drive(physics)) }
+        val distBefore = physics.currentDistance
+        assertEquals(RaceStatus.RACING, physics.status)
+
+        physics.sessionConfig = physics.sessionConfig.copy(
+            carPreset = CarPreset.LAGOS_APEX,
+            customization = CarCustomization(engineLv = 3),
+        )
+        physics.step(1f / 60f, drive(physics))
+
+        assertEquals(CarPreset.LAGOS_APEX, physics.sessionConfig.carPreset)
+        assertEquals(RaceStatus.RACING, physics.status)
+        assertTrue("Distance should continue advancing after live swap", physics.currentDistance >= distBefore)
     }
 }

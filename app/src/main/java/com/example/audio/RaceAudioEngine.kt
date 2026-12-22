@@ -40,13 +40,14 @@ class RaceAudioEngine {
     @Volatile private var nearMissGain: Float = 0f
     @Volatile private var finishChimeGain: Float = 0f
     @Volatile private var shiftPopGain: Float = 0f
-    @Volatile private var beepFreq: Float = 0f
-    @Volatile private var beepLongRequested: Boolean = false
+    @Volatile private var coinChimeGain: Float = 0f
+    @Volatile private var pendingBeepCode: Int = 0 // 0=none, 1=countdown tick, 2=GO long beep
 
     private var lastWallHits = 0
     private var lastCarHits = 0
     private var lastNearMisses = 0
     private var lastShiftCounter = 0
+    private var lastCoinsCollected = 0
     private var lastStatus = RaceStatus.READY
     private var lastCountdownCeil = 0
     private var lastShowGo = false
@@ -73,11 +74,16 @@ class RaceAudioEngine {
     }
 
     fun updateFromTelemetry(telemetry: RaceTelemetry, steerMagnitude: Float) {
-        if (telemetry.status == RaceStatus.READY && telemetry.elapsedMs == 0L) {
+        val enteringFreshReady = (lastStatus != RaceStatus.READY && telemetry.status == RaceStatus.READY) ||
+            (telemetry.status == RaceStatus.READY && telemetry.elapsedMs == 0L && telemetry.countdownSec == 0f)
+        if (enteringFreshReady) {
             lastWallHits = 0
             lastCarHits = 0
             lastNearMisses = 0
             lastShiftCounter = telemetry.gearShiftCounter
+            lastCoinsCollected = 0
+            lastCountdownCeil = 0
+            lastShowGo = false
         }
 
         if (telemetry.carHits > lastCarHits || telemetry.wallHits > lastWallHits) {
@@ -88,6 +94,9 @@ class RaceAudioEngine {
 
         if (telemetry.nearMisses > lastNearMisses) nearMissGain = 0.85f
         lastNearMisses = telemetry.nearMisses
+
+        if (telemetry.coinsCollected > lastCoinsCollected) coinChimeGain = 1.0f
+        lastCoinsCollected = telemetry.coinsCollected
 
         if (telemetry.gearShiftCounter != lastShiftCounter) {
             if (telemetry.throttleNormalized > 0.4f) shiftPopGain = 0.55f
@@ -101,11 +110,10 @@ class RaceAudioEngine {
 
         // Grid countdown beeps: 3-2-1 low, GO high
         val cd = if (telemetry.countdownSec > 0f) ceil(telemetry.countdownSec).toInt() else 0
-        if (cd != lastCountdownCeil && cd in 1..3) beepFreq = 440f
+        if (cd != lastCountdownCeil && cd in 1..3) pendingBeepCode = BEEP_COUNTDOWN
         lastCountdownCeil = cd
         if (telemetry.showGo && !lastShowGo) {
-            beepFreq = 880f
-            beepLongRequested = true
+            pendingBeepCode = BEEP_GO
         }
         lastShowGo = telemetry.showGo
 
@@ -189,6 +197,8 @@ class RaceAudioEngine {
         var popGain = 0.0
         var crashGain = 0.0
         var missGain = 0.0
+        var coinGain = 0.0
+        var coinPhase = 0.0
         var finishGain = 0.0
         var beepSamplesLeft = 0
         var beepTotal = 1
@@ -198,14 +208,35 @@ class RaceAudioEngine {
         var crackle = 0.0
         var sampleCounter = 0L
 
+        var isPlaying = false
         try {
-            track.play()
             while (running) {
                 if (!active || muted) {
-                    buffer.fill(0)
-                    track.write(buffer, 0, buffer.size)
-                    Thread.sleep(25L)
+                    crashBurstGain = 0f
+                    nearMissGain = 0f
+                    finishChimeGain = 0f
+                    shiftPopGain = 0f
+                    coinChimeGain = 0f
+                    pendingBeepCode = BEEP_NONE
+                    bovGain = 0.0
+                    popGain = 0.0
+                    crashGain = 0.0
+                    missGain = 0.0
+                    coinGain = 0.0
+                    finishGain = 0.0
+                    crackle = 0.0
+                    beepSamplesLeft = 0
+                    if (isPlaying) {
+                        track.pause()
+                        track.flush()
+                        isPlaying = false
+                    }
+                    Thread.sleep(30L)
                     continue
+                }
+                if (!isPlaying) {
+                    track.play()
+                    isPlaying = true
                 }
 
                 // Consume one-shot requests
@@ -213,12 +244,13 @@ class RaceAudioEngine {
                 if (nearMissGain > 0f) { missGain = nearMissGain.toDouble(); nearMissGain = 0f }
                 if (finishChimeGain > 0f) { finishGain = finishChimeGain.toDouble(); finishChimeGain = 0f }
                 if (shiftPopGain > 0f) { popGain = shiftPopGain.toDouble(); shiftPopGain = 0f }
-                if (beepFreq > 0f) {
-                    beepHz = beepFreq.toDouble()
-                    beepTotal = if (beepLongRequested) (sampleRate * 0.45).toInt() else (sampleRate * 0.14).toInt()
+                if (coinChimeGain > 0f) { coinGain = coinChimeGain.toDouble(); coinPhase = 0.0; coinChimeGain = 0f }
+                val beepCode = pendingBeepCode
+                if (beepCode != BEEP_NONE) {
+                    pendingBeepCode = BEEP_NONE
+                    beepHz = if (beepCode == BEEP_GO) 880.0 else 440.0
+                    beepTotal = if (beepCode == BEEP_GO) (sampleRate * 0.45).toInt() else (sampleRate * 0.14).toInt()
                     beepSamplesLeft = beepTotal
-                    beepLongRequested = false
-                    beepFreq = 0f
                 }
 
                 val rpmTarget = targetRpm.toDouble()
@@ -345,6 +377,14 @@ class RaceAudioEngine {
                         beepSamplesLeft--
                     }
 
+                    // gold coin pickup chime (two-step sparkling arpeggio)
+                    if (coinGain > 0.02) {
+                        val freq = if (coinGain > 0.48) 1046.5 else 1396.9
+                        coinPhase += twoPi * freq / sampleRate
+                        sample += (sin(coinPhase) * 0.65 + sin(coinPhase * 2.0) * 0.25) * coinGain * 0.22
+                        coinGain *= 0.99945
+                    }
+
                     // finish fanfare
                     if (finishGain > 0.02) {
                         chimePhase += twoPi * 660.0 / sampleRate
@@ -370,4 +410,9 @@ class RaceAudioEngine {
         }
     }
 
+    private companion object {
+        const val BEEP_NONE = 0
+        const val BEEP_COUNTDOWN = 1
+        const val BEEP_GO = 2
+    }
 }

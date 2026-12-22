@@ -3,9 +3,12 @@ package com.example.engine.gl
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
+import com.example.engine.CameraMode
+import com.example.engine.CarCustomization
 import com.example.engine.CarPreset
 import com.example.engine.CircuitLocation
 import com.example.engine.ControlInput
+import com.example.engine.ExhaustStyle
 import com.example.engine.GameEngineBridge
 import com.example.engine.RaceSessionConfig
 import com.example.engine.RaceStatus
@@ -19,6 +22,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.max
@@ -28,7 +32,7 @@ import kotlin.math.sqrt
 import kotlin.random.Random
 
 class ShadowCircuitRenderer(
-    private val onRaceFinished: (location: CircuitLocation, elapsedMs: Long) -> Unit,
+    private val onRaceFinished: (location: CircuitLocation, elapsedMs: Long, coinsEarned: Int, score: Int) -> Unit,
     private val onAudioTick: (telemetry: RaceTelemetry, steerMagnitude: Float) -> Unit = { _, _ -> },
 ) : GLSurfaceView.Renderer, GameEngineBridge {
 
@@ -47,6 +51,12 @@ class ShadowCircuitRenderer(
     private var pendingSessionConfig: RaceSessionConfig? = null
 
     @Volatile
+    private var pendingCarSwap: Pair<CarPreset, CarCustomization>? = null
+
+    @Volatile
+    private var activeCameraMode: CameraMode = CameraMode.CHASE
+
+    @Volatile
     private var bestTimeMs: Long? = null
 
     @Volatile
@@ -63,12 +73,14 @@ class ShadowCircuitRenderer(
     private var groundMesh: Mesh? = null
     private var trackChunks: Array<Mesh?> = arrayOfNulls(0)
     private var sceneryChunks: Array<Mesh?> = arrayOfNulls(0)
-    private var carChassisMesh: Mesh? = null
     private var rivalMeshes: Array<Mesh?> = arrayOfNulls(0)
+    private var playerChassisMesh: Mesh? = null
+    private var playerWheelMesh: Mesh? = null
     private var taillightMesh: Mesh? = null
     private var trafficCarMesh: Mesh? = null
     private var trafficTaillightMesh: Mesh? = null
     private var wheelMesh: Mesh? = null
+    private var coinMesh: Mesh? = null
 
     // Dynamic effects
     private val particles = ParticleSystem()
@@ -92,27 +104,37 @@ class ShadowCircuitRenderer(
     private var lastFrameNs: Long = 0L
     private var physicsAccumulatorSec: Float = 0f
 
-    // Interpolated render state (physics runs at a fixed rate, rendering at the display rate)
+    // Interpolated render state (physics runs at fixed 120Hz, rendering at display refresh rate)
     private var prevX = 0f
     private var prevY = 0f
     private var prevZ = 0f
     private var prevYaw = 0f
+    private var prevRoll = 0f
+    private var prevPitch = 0f
+    private var prevSteerVis = 0f
     private var renderX = 0f
     private var renderY = 0f
     private var renderZ = 0f
     private var renderYaw = 0f
+    private var renderRoll = 0f
+    private var renderPitch = 0f
+    private var renderSteerVis = 0f
 
     // Camera
     private var camYawRad: Float = 0f
     private var camPosX: Float = 0f
     private var camPosY: Float = 0f
     private var camPosZ: Float = 0f
+    private var lookSmoothX: Float = 0f
+    private var lookSmoothY: Float = 1f
+    private var lookSmoothZ: Float = 0f
     private var camFov: Float = 60f
     private var fovKick: Float = 0f
     private var camInitialized: Boolean = false
     private var shakePhase: Float = 0f
     private var impactShake: Float = 0f
     private var animPhase: Float = 0f
+    private var orbitPhase: Float = 0f
     private var camRightX = 1f
     private var camRightY = 0f
     private var camRightZ = 0f
@@ -173,6 +195,26 @@ class ShadowCircuitRenderer(
         pendingCommand = EngineCommand.RESTART
     }
 
+    fun cycleCameraMode(): CameraMode {
+        val values = CameraMode.entries
+        val next = values[(activeCameraMode.ordinal + 1) % values.size]
+        activeCameraMode = next
+        _telemetry.value = _telemetry.value.copy(cameraMode = next)
+        return next
+    }
+
+    fun setPlayerVehicle(preset: CarPreset, customization: CarCustomization) {
+        pendingCarSwap = preset to customization
+        if (!glInitialized) {
+            physics.configure(
+                physics.sessionConfig.copy(
+                    carPreset = preset,
+                    customization = customization,
+                ),
+            )
+        }
+    }
+
     // =========================================================================================
     // GL lifecycle
     // =========================================================================================
@@ -188,6 +230,7 @@ class ShadowCircuitRenderer(
         trafficTaillightMesh = MeshBuilder.buildTrafficTaillightMesh()
         taillightMesh = MeshBuilder.buildTaillightMesh()
         wheelMesh = MeshBuilder.buildWheelMesh()
+        coinMesh = MeshBuilder.buildCoinMesh()
         softMesh?.dispose()
         hotMesh?.dispose()
         groundFxMesh?.dispose()
@@ -213,6 +256,7 @@ class ShadowCircuitRenderer(
         trafficTaillightMesh?.dispose(); trafficTaillightMesh = null
         taillightMesh?.dispose(); taillightMesh = null
         wheelMesh?.dispose(); wheelMesh = null
+        coinMesh?.dispose(); coinMesh = null
     }
 
     private fun disposeLocationAndCarMeshes() {
@@ -222,9 +266,10 @@ class ShadowCircuitRenderer(
         for (m in sceneryChunks) m?.dispose()
         trackChunks = arrayOfNulls(0)
         sceneryChunks = arrayOfNulls(0)
-        carChassisMesh?.dispose(); carChassisMesh = null
         for (m in rivalMeshes) m?.dispose()
         rivalMeshes = arrayOfNulls(0)
+        playerChassisMesh?.dispose(); playerChassisMesh = null
+        playerWheelMesh?.dispose(); playerWheelMesh = null
     }
 
     private fun rebuildLocationAndCarMeshes() {
@@ -247,9 +292,12 @@ class ShadowCircuitRenderer(
             sceneryChunks[c] = MeshBuilder.buildLocationSceneryMesh(track, from, to)
         }
 
-        carChassisMesh = MeshBuilder.buildSupercarChassisMesh(physics.sessionConfig.carPreset)
         val presets = CarPreset.entries
         rivalMeshes = Array(presets.size) { MeshBuilder.buildSupercarChassisMesh(presets[it]) }
+        val playerPreset = physics.sessionConfig.carPreset
+        val playerCustom = physics.sessionConfig.customization
+        playerChassisMesh = MeshBuilder.buildSupercarChassisMesh(playerPreset, playerCustom)
+        playerWheelMesh = MeshBuilder.buildWheelMesh(playerCustom.resolvedRimRgb(playerPreset))
     }
 
     private fun resetEffects() {
@@ -266,7 +314,9 @@ class ShadowCircuitRenderer(
 
     private fun snapRenderState() {
         prevX = physics.x; prevY = physics.y; prevZ = physics.z; prevYaw = physics.yaw
+        prevRoll = physics.bodyRollRad; prevPitch = physics.bodyPitchRad; prevSteerVis = physics.steerVisualAngle
         renderX = prevX; renderY = prevY; renderZ = prevZ; renderYaw = prevYaw
+        renderRoll = prevRoll; renderPitch = prevPitch; renderSteerVis = prevSteerVis
     }
 
     private fun resetCameraToCar() {
@@ -274,6 +324,9 @@ class ShadowCircuitRenderer(
         camPosX = physics.x - sin(camYawRad) * 6.5f
         camPosY = physics.y + 2.58f
         camPosZ = physics.z + cos(camYawRad) * 6.5f
+        lookSmoothX = physics.x + sin(camYawRad) * 8f
+        lookSmoothY = physics.y + 1.0f
+        lookSmoothZ = physics.z - cos(camYawRad) * 8f
         camFov = 60f
         camInitialized = true
     }
@@ -291,11 +344,13 @@ class ShadowCircuitRenderer(
         val nowNs = System.nanoTime()
         val rawDt = if (lastFrameNs == 0L) 0.016f else (nowNs - lastFrameNs) / 1_000_000_000f
         lastFrameNs = nowNs
-        val dt = rawDt.coerceIn(0.001f, 0.05f)
+        val dt = rawDt.coerceIn(0.001f, 0.033f)
         animPhase += dt
+        orbitPhase += dt * 0.65f
 
         pendingSessionConfig?.let { newConfig ->
             pendingSessionConfig = null
+            pendingCarSwap = null
             physics.configure(newConfig)
             rebuildLocationAndCarMeshes()
             physicsAccumulatorSec = 0f
@@ -306,17 +361,30 @@ class ShadowCircuitRenderer(
             lastHudEmitNs = 0L
         }
 
+        // Live Garage car swap without restarting the race!
+        pendingCarSwap?.let { (newPreset, newCustom) ->
+            pendingCarSwap = null
+            physics.sessionConfig = physics.sessionConfig.copy(
+                carPreset = newPreset,
+                customization = newCustom,
+            )
+            playerChassisMesh?.dispose()
+            playerWheelMesh?.dispose()
+            playerChassisMesh = MeshBuilder.buildSupercarChassisMesh(newPreset, newCustom)
+            playerWheelMesh = MeshBuilder.buildWheelMesh(newCustom.resolvedRimRgb(newPreset))
+        }
+
         processPendingCommand()
 
         val prevStatus = physics.status
         val inputSnapshot = currentInput
 
-        // Fixed 120Hz physics; rendering interpolates between the last two states so motion stays
-        // perfectly smooth on 60/90/120/144Hz displays alike.
+        // Fixed 120Hz physics; rendering interpolates smoothly across 60/90/120/144Hz displays
         physicsAccumulatorSec = (physicsAccumulatorSec + dt).coerceAtMost(FIXED_STEP_SEC * 6f)
         var subSteps = 0
         while (physicsAccumulatorSec >= FIXED_STEP_SEC && subSteps < 6) {
             prevX = physics.x; prevY = physics.y; prevZ = physics.z; prevYaw = physics.yaw
+            prevRoll = physics.bodyRollRad; prevPitch = physics.bodyPitchRad; prevSteerVis = physics.steerVisualAngle
             physics.step(FIXED_STEP_SEC, inputSnapshot)
             physicsAccumulatorSec -= FIXED_STEP_SEC
             subSteps++
@@ -326,13 +394,22 @@ class ShadowCircuitRenderer(
         renderY = prevY + (physics.y - prevY) * alpha
         renderZ = prevZ + (physics.z - prevZ) * alpha
         renderYaw = prevYaw + normalizeAngle(physics.yaw - prevYaw) * alpha
+        renderRoll = prevRoll + (physics.bodyRollRad - prevRoll) * alpha
+        renderPitch = prevPitch + (physics.bodyPitchRad - prevPitch) * alpha
+        renderSteerVis = prevSteerVis + (physics.steerVisualAngle - prevSteerVis) * alpha
 
         if (prevStatus != RaceStatus.FINISHED && physics.status == RaceStatus.FINISHED && !finishNotifiedForRun) {
             finishNotifiedForRun = true
-            onRaceFinished(physics.sessionConfig.location, physics.elapsedMs)
+            onRaceFinished(
+                physics.sessionConfig.location,
+                physics.elapsedMs,
+                physics.coinsCollected,
+                physics.score,
+            )
         }
 
         val latestTelemetry = physics.toTelemetry(bestTimeMs = bestTimeMs, isNewRecord = isNewRecordForRun)
+            .copy(cameraMode = activeCameraMode)
         onAudioTick(latestTelemetry, abs(inputSnapshot.combinedSteer))
 
         // Emit HUD telemetry on meaningful events or at ~30Hz to keep Compose off every GL frame
@@ -347,8 +424,12 @@ class ShadowCircuitRenderer(
             prevTelemetry.isNewRecord != latestTelemetry.isNewRecord ||
             prevTelemetry.isDrifting != latestTelemetry.isDrifting ||
             prevTelemetry.racePosition != latestTelemetry.racePosition ||
+            prevTelemetry.coinsCollected != latestTelemetry.coinsCollected ||
+            prevTelemetry.livesLeft != latestTelemetry.livesLeft ||
+            prevTelemetry.cameraMode != latestTelemetry.cameraMode ||
+            prevTelemetry.carPreset != latestTelemetry.carPreset ||
             prevTelemetry.showGo != latestTelemetry.showGo ||
-            prevTelemetry.countdownSec.toInt() != latestTelemetry.countdownSec.toInt()
+            ceil(prevTelemetry.countdownSec).toInt() != ceil(latestTelemetry.countdownSec).toInt()
         if (stateChanged || (nowNs - lastHudEmitNs) >= HUD_EMIT_INTERVAL_NS) {
             _telemetry.value = latestTelemetry
             lastHudEmitNs = nowNs
@@ -358,45 +439,107 @@ class ShadowCircuitRenderer(
         val maxSpeed = physics.sessionConfig.carPreset.maxSpeedMetersPerSec
         val speedNorm = (speed / maxSpeed).coerceIn(0f, 1.18f)
 
-        // ---- camera ---------------------------------------------------------------------------
+        // ---- 3D multi-angle camera -----------------------------------------------------------
         if (physics.isNitroActive && !wasNitroActive) fovKick = 8f
         fovKick *= exp(-3.5f * dt)
-        val targetFov = 60f + speedNorm * 14f + (if (physics.isNitroActive) 7f else 0f) + fovKick
+        val portraitBoost = if (aspectRatio < 1f) (1f - aspectRatio) * 36f else 0f
+        val modeFovOffset = when (activeCameraMode) {
+            CameraMode.CHASE -> 0f
+            CameraMode.CLOSE -> -4f
+            CameraMode.HOOD -> 10f
+            CameraMode.SHOW -> -2f
+        }
+        val targetFov = (58f + portraitBoost + modeFovOffset + speedNorm * 13f + (if (physics.isNitroActive) 6f else 0f) + fovKick)
+            .coerceIn(52f, 100f)
         camFov += (targetFov - camFov) * expSmoothing(10f, dt)
-        Matrix.perspectiveM(projMatrix, 0, camFov, aspectRatio, 0.6f, 650f)
+        Matrix.perspectiveM(projMatrix, 0, camFov, aspectRatio, 0.5f, 680f)
+
+        val carFwdX = sin(renderYaw)
+        val carFwdZ = -cos(renderYaw)
 
         if (!camInitialized) {
             resetCameraToCar()
         } else {
-            // The camera leans toward the direction of travel so drifts show the car sliding sideways.
-            val slipLead = physics.slipAngle.coerceIn(-0.7f, 0.7f) * 0.55f
+            // Camera leans softly with slip angle so drifts showcase the angled 3D car body (Template B!)
+            val slipLead = physics.slipAngle.coerceIn(-0.65f, 0.65f) * 0.52f
             val yawDiff = normalizeAngle(renderYaw + slipLead - camYawRad)
-            camYawRad += yawDiff * expSmoothing(8.5f, dt)
+            camYawRad += yawDiff * expSmoothing(if (activeCameraMode == CameraMode.HOOD) 18f else 9.0f, dt)
         }
 
         val camFwdX = sin(camYawRad)
         val camFwdZ = -cos(camYawRad)
-        val camDist = 6.5f + speedNorm * 1.2f + (if (physics.isNitroActive) 0.7f else 0f)
-        val camHeight = 2.58f + speedNorm * 0.20f
+        val isPortrait = aspectRatio < 1f
 
-        val targetEyeX = renderX - camFwdX * camDist
-        val targetEyeY = renderY + camHeight
-        val targetEyeZ = renderZ - camFwdZ * camDist
+        val targetEyeX: Float
+        val targetEyeY: Float
+        val targetEyeZ: Float
+        val rawLookX: Float
+        val rawLookY: Float
+        val rawLookZ: Float
 
-        val posAlpha = expSmoothing(22f, dt)
+        when (activeCameraMode) {
+            CameraMode.CLOSE -> {
+                // Template A low, dramatic rear-3/4 supercar camera showing taillights, diffuser & wing
+                val d = (if (isPortrait) 6.3f else 5.2f) + speedNorm * 0.8f
+                targetEyeX = renderX - camFwdX * d
+                targetEyeY = renderY + (if (isPortrait) 2.25f else 1.85f)
+                targetEyeZ = renderZ - camFwdZ * d
+                rawLookX = renderX + carFwdX * 8f
+                rawLookY = renderY + 0.92f
+                rawLookZ = renderZ + carFwdZ * 8f
+            }
+            CameraMode.HOOD -> {
+                // Low cockpit/hood speed view above the asphalt
+                targetEyeX = renderX + carFwdX * 0.55f
+                targetEyeY = renderY + 1.38f
+                targetEyeZ = renderZ + carFwdZ * 0.55f
+                rawLookX = renderX + carFwdX * 26f
+                rawLookY = renderY + 1.05f
+                rawLookZ = renderZ + carFwdZ * 26f
+            }
+            CameraMode.SHOW -> {
+                // Smooth 3D cinematic sweeping orbit showcasing the car from elevated 3/4 angles
+                val sweepYaw = renderYaw + sin(orbitPhase) * 0.82f
+                val sFwdX = sin(sweepYaw)
+                val sFwdZ = -cos(sweepYaw)
+                val d = if (isPortrait) 8.2f else 6.8f
+                targetEyeX = renderX - sFwdX * d
+                targetEyeY = renderY + 2.95f + cos(orbitPhase * 0.7f) * 0.35f
+                targetEyeZ = renderZ - sFwdZ * d
+                rawLookX = renderX + carFwdX * 1.4f
+                rawLookY = renderY + 0.78f
+                rawLookZ = renderZ + carFwdZ * 1.4f
+            }
+            CameraMode.CHASE -> {
+                // Template B balanced sweeping chase view showing winding coastal highway ahead
+                val camDist = (if (isPortrait) 8.0f else 6.4f) + speedNorm * 1.15f + (if (physics.isNitroActive) 0.65f else 0f)
+                val camHeight = (if (isPortrait) 3.25f else 2.52f) + speedNorm * 0.18f
+                targetEyeX = renderX - camFwdX * camDist
+                targetEyeY = renderY + camHeight
+                targetEyeZ = renderZ - camFwdZ * camDist
+                rawLookX = renderX + (carFwdX + camFwdX) * 5.2f
+                rawLookY = renderY + 1.02f
+                rawLookZ = renderZ + (carFwdZ + camFwdZ) * 5.2f
+            }
+        }
+
+        val posAlpha = if (activeCameraMode == CameraMode.HOOD) expSmoothing(36f, dt) else expSmoothing(18f, dt)
         val heightAlpha = expSmoothing(14f, dt)
         camPosX += (targetEyeX - camPosX) * posAlpha
         camPosY += (targetEyeY - camPosY) * heightAlpha
         camPosZ += (targetEyeZ - camPosZ) * posAlpha
+        lookSmoothX += (rawLookX - lookSmoothX) * expSmoothing(22f, dt)
+        lookSmoothY += (rawLookY - lookSmoothY) * expSmoothing(16f, dt)
+        lookSmoothZ += (rawLookZ - lookSmoothZ) * expSmoothing(22f, dt)
 
         if (physics.impactCounter != lastImpactCounter) {
             impactShake = max(impactShake, 0.35f + physics.lastImpactStrength * 0.55f)
         }
         impactShake *= exp(-5.5f * dt)
         shakePhase += dt * 47f
-        val speedShake = speedNorm * speedNorm * 0.014f
-        val shakeAmp = physics.wallImpactIntensity * 0.22f + impactShake * 0.25f + speedShake +
-            (if (physics.isNitroActive) 0.03f else 0f)
+        val speedShake = speedNorm * speedNorm * 0.011f
+        val shakeAmp = physics.wallImpactIntensity * 0.20f + impactShake * 0.22f + speedShake +
+            (if (physics.isNitroActive) 0.025f else 0f)
         val shakeX = sin(shakePhase) * shakeAmp
         val shakeY = cos(shakePhase * 1.3f) * shakeAmp
 
@@ -404,13 +547,7 @@ class ShadowCircuitRenderer(
         val eyeY = camPosY + shakeY
         val eyeZ = camPosZ
 
-        val carFwdX = sin(renderYaw)
-        val carFwdZ = -cos(renderYaw)
-        val lookX = renderX + (carFwdX + camFwdX) * 4.5f
-        val lookY = renderY + 1.05f
-        val lookZ = renderZ + (carFwdZ + camFwdZ) * 4.5f
-
-        Matrix.setLookAtM(viewMatrix, 0, eyeX, eyeY, eyeZ, lookX, lookY, lookZ, 0f, 1f, 0f)
+        Matrix.setLookAtM(viewMatrix, 0, eyeX, eyeY, eyeZ, lookSmoothX, lookSmoothY, lookSmoothZ, 0f, 1f, 0f)
         Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
         camRightX = viewMatrix[0]; camRightY = viewMatrix[4]; camRightZ = viewMatrix[8]
         camUpX = viewMatrix[1]; camUpY = viewMatrix[5]; camUpZ = viewMatrix[9]
@@ -490,7 +627,7 @@ class ShadowCircuitRenderer(
             while (flameAccum >= 1f) {
                 flameAccum -= 1f
                 val ez = 2.35f
-                for (sideX in floatArrayOf(-0.46f, 0.46f)) {
+                for (sideX in EXHAUST_OFFSETS) {
                     val ex = renderX + cosY * sideX - sinY * ez
                     val ez2 = renderZ + sinY * sideX + cosY * ez
                     particles.emitFlame(ex, renderY + 0.30f, ez2, -fwdX, -fwdZ, carVx, carVz)
@@ -569,7 +706,7 @@ class ShadowCircuitRenderer(
         val brake = if (physics.isBraking) 1f else 0f
         val tailSize = 0.42f + brake * 0.35f
         val tailA = 0.45f + brake * 0.4f
-        for (sx in floatArrayOf(-0.55f, 0.55f)) {
+        for (sx in PLAYER_TAIL_OFFSETS) {
             val tx = renderX + cosY * sx - sinY * 2.28f
             val tz = renderZ + sinY * sx + cosY * 2.28f
             addFlare(tx, renderY + 0.58f, tz, tailSize, 1f, 0.12f, 0.16f, tailA, eyeX, eyeY, eyeZ)
@@ -578,6 +715,27 @@ class ShadowCircuitRenderer(
             val gx = renderX - sinY * 2.6f
             val gz = renderZ + cosY * 2.6f
             addFlare(gx, renderY + 0.3f, gz, 1.5f, 0.3f, 0.6f, 1f, 0.55f, eyeX, eyeY, eyeZ)
+        }
+        // Dual tall vertical hood exhaust flames on Wildking / DUAL_STACKS builds (Template 3!)
+        if (physics.sessionConfig.customization.resolvedExhaust(physics.sessionConfig.carPreset) == ExhaustStyle.DUAL_STACKS) {
+            val sz = -1.04f
+            val pulse = 0.5f + 0.5f * sin(animPhase * 15f)
+            val throttleGlow = 0.55f + physics.throttleAmount * 0.45f
+            for (sideX in STACK_OFFSETS) {
+                val sx = renderX + cosY * sideX - sinY * sz
+                val sza = renderZ + sinY * sideX + cosY * sz
+                addFlare(sx, renderY + 1.85f + pulse * 0.14f, sza, 0.42f * throttleGlow, 1.0f, 0.68f, 0.16f, 0.85f, eyeX, eyeY, eyeZ)
+                addFlare(sx, renderY + 2.25f + pulse * 0.22f, sza, 0.30f * throttleGlow, 1.0f, 0.38f, 0.08f, 0.62f, eyeX, eyeY, eyeZ)
+            }
+        }
+        // Highway coin subtle golden halo flares
+        val coins = physics.coins
+        for (i in coins.indices) {
+            val c = coins[i]
+            if (!c.collected && c.distance - physics.currentDistance in -4f..145f) {
+                val bob = sin(animPhase * 4f + i * 0.7f) * 0.14f
+                addFlare(c.x, c.y + bob, c.z, 0.92f, 1.0f, 0.82f, 0.20f, 0.34f, eyeX, eyeY, eyeZ)
+            }
         }
         // Rival + traffic tail lights
         val playerDist = physics.currentDistance
@@ -602,6 +760,8 @@ class ShadowCircuitRenderer(
         groundFxMesh?.let { drawDynamic(it) }
         softMesh?.let { drawDynamic(it) }
 
+        // Zero fog color during additive blending so distant flares fade to 0 instead of adding fog haze
+        GLES20.glUniform3f(shader.uFogColorLoc, 0f, 0f, 0f)
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)
         hotMesh?.let { drawDynamic(it) }
 
@@ -622,7 +782,7 @@ class ShadowCircuitRenderer(
         val g = if (hazard) 0.7f else 0.12f
         val b = if (hazard) 0.1f else 0.16f
         val size = if (braking) 0.55f else 0.38f
-        for (sx in floatArrayOf(-0.62f, 0.62f)) {
+        for (sx in TRAFFIC_TAIL_OFFSETS) {
             val tx = car.x + cy * sx - sy * 2.05f
             val tz = car.z + sy * sx + cy * 2.05f
             addFlare(tx, car.y + 0.58f, tz, size, r, g, b, a, eyeX, eyeY, eyeZ)
@@ -735,13 +895,33 @@ class ShadowCircuitRenderer(
             if (deltaDist in -45f..300f) drawRivalCar(car)
         }
 
+        // Collectible spinning gold coins on the highway (Template 1)
+        val cMesh = coinMesh
+        if (cMesh != null) {
+            val spinDeg = (animPhase * 135f) % 360f
+            val coins = physics.coins
+            for (i in coins.indices) {
+                val c = coins[i]
+                val delta = c.distance - playerDist
+                if (!c.collected && delta in -12f..185f) {
+                    val bob = sin(animPhase * 4f + i * 0.7f) * 0.14f
+                    Matrix.setIdentityM(modelMatrix, 0)
+                    Matrix.translateM(modelMatrix, 0, c.x, c.y + bob, c.z)
+                    Matrix.rotateM(modelMatrix, 0, spinDeg + i * 25f, 0f, 1f, 0f)
+                    drawMesh(cMesh, modelMatrix, emissive = 0.85f, specularStrength = 1.3f)
+                }
+            }
+        }
+
         drawPlayerCar()
     }
 
     private fun drawPlayerCar() {
+        // Hide player body only in HOOD camera mode so the view stays clean above the road
+        if (activeCameraMode == CameraMode.HOOD) return
         val yawDeg = -Math.toDegrees(renderYaw.toDouble()).toFloat()
-        val rollDeg = -Math.toDegrees(physics.bodyRollRad.toDouble()).toFloat()
-        val pitchDeg = -Math.toDegrees(physics.bodyPitchRad.toDouble()).toFloat()
+        val rollDeg = -Math.toDegrees(renderRoll.toDouble()).toFloat()
+        val pitchDeg = -Math.toDegrees(renderPitch.toDouble()).toFloat()
 
         Matrix.setIdentityM(modelMatrix, 0)
         Matrix.translateM(modelMatrix, 0, renderX, renderY, renderZ)
@@ -749,27 +929,29 @@ class ShadowCircuitRenderer(
         Matrix.rotateM(modelMatrix, 0, pitchDeg, 1f, 0f, 0f)
         Matrix.rotateM(modelMatrix, 0, rollDeg, 0f, 0f, 1f)
 
-        carChassisMesh?.let { drawMesh(it, modelMatrix, emissive = 0.04f, specularStrength = 1.15f) }
+        val bodyMesh = playerChassisMesh ?: rivalMeshes.getOrNull(physics.sessionConfig.carPreset.ordinal)
+        bodyMesh?.let { drawMesh(it, modelMatrix, emissive = 0.05f, specularStrength = 1.35f) }
 
-        val brakeBoost = if (physics.isBraking) 1.55f else 0.72f
-        val brakeEmissive = if (physics.isBraking) 1.0f else 0.45f
+        val brakeBoost = if (physics.isBraking) 1.65f else 0.78f
+        val brakeEmissive = if (physics.isBraking) 1.0f else 0.55f
         taillightMesh?.let {
             drawMesh(
                 it, modelMatrix,
                 emissive = brakeEmissive,
-                specularStrength = 0.5f,
+                specularStrength = 0.6f,
                 tintR = brakeBoost,
-                tintG = if (physics.isBraking) 0.35f else 0.75f,
-                tintB = if (physics.isBraking) 0.35f else 0.75f,
+                tintG = if (physics.isBraking) 0.30f else 0.72f,
+                tintB = if (physics.isBraking) 0.30f else 0.72f,
             )
         }
 
-        val wheelSteerDeg = -Math.toDegrees(physics.steerVisualAngle.toDouble()).toFloat()
+        val wheelSteerDeg = -Math.toDegrees(renderSteerVis.toDouble()).toFloat()
         val wheelSpinDeg = -Math.toDegrees(physics.wheelSpinRad.toDouble()).toFloat()
-        drawWheel(renderX, renderY, renderZ, -1.00f, 0.36f, -1.36f, yawDeg, wheelSteerDeg, wheelSpinDeg)
-        drawWheel(renderX, renderY, renderZ, 1.00f, 0.36f, -1.36f, yawDeg, wheelSteerDeg, wheelSpinDeg)
-        drawWheel(renderX, renderY, renderZ, -1.02f, 0.36f, 1.38f, yawDeg, 0f, wheelSpinDeg)
-        drawWheel(renderX, renderY, renderZ, 1.02f, 0.36f, 1.38f, yawDeg, 0f, wheelSpinDeg)
+        val pWheel = playerWheelMesh ?: wheelMesh
+        drawWheel(renderX, renderY, renderZ, -1.04f, 0.36f, -1.32f, yawDeg, wheelSteerDeg, wheelSpinDeg, pWheel)
+        drawWheel(renderX, renderY, renderZ, 1.04f, 0.36f, -1.32f, yawDeg, wheelSteerDeg, wheelSpinDeg, pWheel)
+        drawWheel(renderX, renderY, renderZ, -1.06f, 0.36f, 1.32f, yawDeg, 0f, wheelSpinDeg, pWheel)
+        drawWheel(renderX, renderY, renderZ, 1.06f, 0.36f, 1.32f, yawDeg, 0f, wheelSpinDeg, pWheel)
     }
 
     private fun drawRivalCar(car: TrafficCar) {
@@ -838,8 +1020,9 @@ class ShadowCircuitRenderer(
         carX: Float, carY: Float, carZ: Float,
         localX: Float, localY: Float, localZ: Float,
         carYawDeg: Float, steerDeg: Float, spinDeg: Float,
+        overrideMesh: Mesh? = null,
     ) {
-        val wheel = wheelMesh ?: return
+        val wheel = overrideMesh ?: wheelMesh ?: return
         Matrix.setIdentityM(modelMatrix, 0)
         Matrix.translateM(modelMatrix, 0, carX, carY, carZ)
         Matrix.rotateM(modelMatrix, 0, carYawDeg, 0f, 1f, 0f)
@@ -848,7 +1031,7 @@ class ShadowCircuitRenderer(
             Matrix.rotateM(modelMatrix, 0, steerDeg, 0f, 1f, 0f)
         }
         Matrix.rotateM(modelMatrix, 0, spinDeg, 1f, 0f, 0f)
-        drawMesh(wheel, modelMatrix, emissive = 0.05f, specularStrength = 0.65f)
+        drawMesh(wheel, modelMatrix, emissive = 0.05f, specularStrength = 0.72f)
     }
 
     private fun setObjectUniforms(
@@ -912,5 +1095,9 @@ class ShadowCircuitRenderer(
     companion object {
         private const val FIXED_STEP_SEC = 1f / 120f
         private const val HUD_EMIT_INTERVAL_NS = 33_333_333L
+        private val EXHAUST_OFFSETS = floatArrayOf(-0.46f, 0.46f)
+        private val STACK_OFFSETS = floatArrayOf(-0.48f, 0.48f)
+        private val PLAYER_TAIL_OFFSETS = floatArrayOf(-0.55f, 0.55f)
+        private val TRAFFIC_TAIL_OFFSETS = floatArrayOf(-0.62f, 0.62f)
     }
 }

@@ -33,65 +33,65 @@ class Atmosphere(
         }
 
         fun forLocation(location: CircuitLocation): Atmosphere = when (location) {
-            // Golden hour on the Atlantic seawall
+            // Bright sunlit tropical coastal highway (Template B)
             CircuitLocation.LAGOS_COASTAL -> Atmosphere(
-                skyTop = floatArrayOf(0.10f, 0.22f, 0.52f),
-                skyHorizon = floatArrayOf(1.00f, 0.60f, 0.32f),
-                fog = floatArrayOf(0.95f, 0.58f, 0.40f),
-                fogNear = 120f,
-                fogFar = 470f,
-                sunDirection = floatArrayOf(-0.62f, 0.34f, -0.70f),
-                sunColor = floatArrayOf(1.00f, 0.62f, 0.34f),
-                ambientSky = floatArrayOf(0.46f, 0.40f, 0.52f),
-                ambientGround = floatArrayOf(0.24f, 0.18f, 0.16f),
-                glowStrength = 0.9f,
-                headlightStrength = 0.35f,
-                exposure = 1.05f,
+                skyTop = floatArrayOf(0.24f, 0.56f, 0.88f),
+                skyHorizon = floatArrayOf(0.96f, 0.90f, 0.78f),
+                fog = floatArrayOf(0.86f, 0.88f, 0.86f),
+                fogNear = 135f,
+                fogFar = 520f,
+                sunDirection = floatArrayOf(0.68f, 0.50f, -0.54f),
+                sunColor = floatArrayOf(1.00f, 0.92f, 0.74f),
+                ambientSky = floatArrayOf(0.58f, 0.66f, 0.76f),
+                ambientGround = floatArrayOf(0.32f, 0.30f, 0.24f),
+                glowStrength = 0.55f,
+                headlightStrength = 0.0f,
+                exposure = 1.06f,
             )
-            // Night run over the bay, neon everywhere
+            // Bright sunny urban boulevard (Template A)
             CircuitLocation.TOKYO_WANGAN -> Atmosphere(
-                skyTop = floatArrayOf(0.005f, 0.010f, 0.045f),
-                skyHorizon = floatArrayOf(0.13f, 0.07f, 0.26f),
-                fog = floatArrayOf(0.05f, 0.04f, 0.13f),
-                fogNear = 70f,
-                fogFar = 430f,
-                sunDirection = floatArrayOf(-0.35f, 0.80f, 0.30f),
-                sunColor = floatArrayOf(0.30f, 0.38f, 0.70f),
-                ambientSky = floatArrayOf(0.12f, 0.14f, 0.30f),
-                ambientGround = floatArrayOf(0.05f, 0.05f, 0.10f),
-                glowStrength = 1.55f,
-                headlightStrength = 1.0f,
-                exposure = 1.15f,
-            )
-            // Blue hour above the harbour
-            CircuitLocation.MONACO_RIVIERA -> Atmosphere(
-                skyTop = floatArrayOf(0.07f, 0.13f, 0.38f),
-                skyHorizon = floatArrayOf(0.96f, 0.66f, 0.54f),
-                fog = floatArrayOf(0.66f, 0.52f, 0.58f),
-                fogNear = 100f,
-                fogFar = 440f,
-                sunDirection = floatArrayOf(0.55f, 0.30f, -0.65f),
-                sunColor = floatArrayOf(1.00f, 0.74f, 0.52f),
-                ambientSky = floatArrayOf(0.34f, 0.34f, 0.52f),
-                ambientGround = floatArrayOf(0.16f, 0.14f, 0.20f),
-                glowStrength = 1.2f,
-                headlightStrength = 0.6f,
+                skyTop = floatArrayOf(0.30f, 0.60f, 0.92f),
+                skyHorizon = floatArrayOf(0.86f, 0.90f, 0.94f),
+                fog = floatArrayOf(0.80f, 0.85f, 0.90f),
+                fogNear = 120f,
+                fogFar = 490f,
+                sunDirection = floatArrayOf(-0.42f, 0.72f, -0.55f),
+                sunColor = floatArrayOf(1.00f, 0.96f, 0.86f),
+                ambientSky = floatArrayOf(0.56f, 0.62f, 0.72f),
+                ambientGround = floatArrayOf(0.30f, 0.30f, 0.32f),
+                glowStrength = 0.75f,
+                headlightStrength = 0.0f,
                 exposure = 1.05f,
             )
-            // Desert dusk, glowing skyline
+            // Crisp Mediterranean sunny harbor
+            CircuitLocation.MONACO_RIVIERA -> Atmosphere(
+                skyTop = floatArrayOf(0.18f, 0.54f, 0.92f),
+                skyHorizon = floatArrayOf(0.84f, 0.91f, 0.98f),
+                fog = floatArrayOf(0.78f, 0.86f, 0.94f),
+                fogNear = 125f,
+                fogFar = 500f,
+                sunDirection = floatArrayOf(0.52f, 0.64f, -0.56f),
+                sunColor = floatArrayOf(1.00f, 0.95f, 0.84f),
+                ambientSky = floatArrayOf(0.56f, 0.64f, 0.78f),
+                ambientGround = floatArrayOf(0.30f, 0.28f, 0.26f),
+                glowStrength = 0.60f,
+                headlightStrength = 0.0f,
+                exposure = 1.06f,
+            )
+            // Sunlit golden desert boulevard
             CircuitLocation.DUBAI_STRIP -> Atmosphere(
-                skyTop = floatArrayOf(0.03f, 0.04f, 0.17f),
-                skyHorizon = floatArrayOf(0.98f, 0.40f, 0.22f),
-                fog = floatArrayOf(0.52f, 0.24f, 0.26f),
-                fogNear = 90f,
-                fogFar = 450f,
-                sunDirection = floatArrayOf(0.30f, 0.16f, -0.94f),
-                sunColor = floatArrayOf(1.00f, 0.50f, 0.26f),
-                ambientSky = floatArrayOf(0.30f, 0.22f, 0.38f),
-                ambientGround = floatArrayOf(0.14f, 0.10f, 0.12f),
-                glowStrength = 1.35f,
-                headlightStrength = 0.8f,
-                exposure = 1.08f,
+                skyTop = floatArrayOf(0.28f, 0.58f, 0.90f),
+                skyHorizon = floatArrayOf(0.98f, 0.90f, 0.74f),
+                fog = floatArrayOf(0.90f, 0.84f, 0.74f),
+                fogNear = 130f,
+                fogFar = 510f,
+                sunDirection = floatArrayOf(0.40f, 0.58f, -0.71f),
+                sunColor = floatArrayOf(1.00f, 0.92f, 0.76f),
+                ambientSky = floatArrayOf(0.60f, 0.64f, 0.74f),
+                ambientGround = floatArrayOf(0.38f, 0.32f, 0.24f),
+                glowStrength = 0.65f,
+                headlightStrength = 0.0f,
+                exposure = 1.04f,
             )
         }
     }

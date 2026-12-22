@@ -42,12 +42,21 @@ data class RaceSessionConfig(
     val trackSeed: Long = System.nanoTime(),
     /** Grid countdown (3-2-1-GO) before the race starts. 0 starts the race on first input. */
     val countdownSec: Float = 3f,
+    val customization: CarCustomization = CarCustomization(),
 )
 
 /** Result of the standing start: a well-timed throttle tap on the final countdown beat earns a boost. */
 enum class LaunchQuality {
     NONE,
     PERFECT,
+}
+
+/** Multi-angle 3D camera views selectable live during racing (Template A camera button). */
+enum class CameraMode(val label: String) {
+    CHASE("CHASE"),
+    CLOSE("CLOSE"),
+    HOOD("HOOD"),
+    SHOW("3D VIEW"),
 }
 
 data class RaceTelemetry(
@@ -100,6 +109,16 @@ data class RaceTelemetry(
     val gearShiftCounter: Int = 0,
     val isRevLimiter: Boolean = false,
     val isScraping: Boolean = false,
+    // --- Template 1 & 2 additions: coins, score, lives & minimap radar ------------------
+    val coinsCollected: Int = 0,
+    val coinFlashIntensity: Float = 0f,
+    val livesLeft: Int = 3,
+    val score: Int = 0,
+    val steerVisualDeg: Float = 0f,
+    val cameraMode: CameraMode = CameraMode.CHASE,
+    /** Compact radar snapshot: pairs of (dx, dz) normalized -1..1 for nearby cars/rivals ahead. */
+    val radarRoadPoints: FloatArray = FloatArray(0),
+    val radarBlips: FloatArray = FloatArray(0),
 )
 
 interface GameEngineBridge {

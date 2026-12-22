@@ -8,11 +8,12 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -25,7 +26,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -34,57 +38,73 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RotateRight
+import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Speed
-import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.Warning
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.engine.CarCustomization
+import com.example.engine.CarPreset
 import com.example.engine.CollisionKind
 import com.example.engine.ControlInput
 import com.example.engine.RaceStatus
 import com.example.engine.RaceTelemetry
 import com.example.engine.gl.ShadowCircuitSurfaceView
 import com.example.ui.theme.ApexGold
+import com.example.ui.theme.ArcadeBlue
+import com.example.ui.theme.ArcadeGreen
+import com.example.ui.theme.ArcadeRed
 import com.example.ui.theme.CarbonSurface
 import com.example.ui.theme.CrimsonRedline
 import com.example.ui.theme.ElectricCyan
+import com.example.ui.theme.GarageYellow
 import com.example.ui.theme.MintGrip
 import com.example.ui.theme.ObsidianVoid
 import com.example.ui.theme.PanelStroke
 import com.example.ui.theme.SlateGlass
+import com.example.ui.theme.SteelMuted
 import com.example.ui.theme.TitaniumText
 
 @Composable
@@ -116,6 +136,7 @@ fun RaceScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            surfaceView.onPause()
         }
     }
 
@@ -155,6 +176,10 @@ fun RaceScreen(
                     AndroidKeyEvent.KEYCODE_E, AndroidKeyEvent.KEYCODE_SHIFT_RIGHT -> {
                         viewModel.setHandbrake(isDown); true
                     }
+                    AndroidKeyEvent.KEYCODE_C -> {
+                        if (isDown) viewModel.cycleCameraMode()
+                        true
+                    }
                     else -> false
                 }
             },
@@ -175,7 +200,9 @@ private fun RaceHudHost(viewModel: RaceViewModel) {
     val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
     val inputState by viewModel.inputState.collectAsStateWithLifecycle()
     val tiltSteerEnabled by viewModel.tiltSteerEnabled.collectAsStateWithLifecycle()
+    val autoGasEnabled by viewModel.autoGasEnabled.collectAsStateWithLifecycle()
     val soundMuted by viewModel.soundMuted.collectAsStateWithLifecycle()
+    val selectionState by viewModel.selectionUiState.collectAsStateWithLifecycle()
 
     if (telemetry.wallImpactIntensity > 0.08f) {
         Box(
@@ -192,20 +219,29 @@ private fun RaceHudHost(viewModel: RaceViewModel) {
         telemetry = telemetry,
         inputState = inputState,
         tiltSteerEnabled = tiltSteerEnabled,
-        soundMuted = soundMuted,
         hasAccelerometer = viewModel.hasAccelerometer,
         onThrottle = viewModel::setThrottle,
         onBrake = viewModel::setBrake,
         onSteerLeft = viewModel::setSteerLeft,
         onSteerRight = viewModel::setSteerRight,
-        onNitro = viewModel::setNitro,
-        onHandbrake = viewModel::setHandbrake,
         onPause = viewModel::pauseRace,
         onResume = viewModel::resumeRace,
         onRestart = viewModel::restartRace,
         onToggleTilt = viewModel::toggleTiltSteer,
+        soundMuted = soundMuted,
+        autoGasEnabled = autoGasEnabled,
+        onToggleAutoGas = viewModel::toggleAutoGas,
+        coinsBalance = selectionState.coinsBalance,
+        highScore = selectionState.highScore,
+        customizationsByCar = selectionState.customizationsByCar,
+        onNitro = viewModel::setNitro,
+        onHandbrake = viewModel::setHandbrake,
         onToggleSound = viewModel::toggleSoundMuted,
-        onBackToMenu = viewModel::backToCarSelection,
+        onCycleCamera = { viewModel.cycleCameraMode() },
+        onRecenterTilt = viewModel::recenterTilt,
+        onSwitchCarLive = viewModel::switchCarLive,
+        onOpenFullGarage = viewModel::backToCarSelection,
+        onBackToMenu = viewModel::returnToHome,
         onChangeCircuit = viewModel::returnToSelectionMenu,
     )
 }
@@ -225,349 +261,639 @@ fun RaceHudOverlay(
     onRestart: () -> Unit,
     onToggleTilt: () -> Unit,
     soundMuted: Boolean = false,
+    autoGasEnabled: Boolean = true,
+    onToggleAutoGas: () -> Unit = {},
+    coinsBalance: Int = 0,
+    highScore: Int = 0,
+    customizationsByCar: Map<CarPreset, CarCustomization> = emptyMap(),
     onNitro: (Boolean) -> Unit = {},
     onHandbrake: (Boolean) -> Unit = {},
     onToggleSound: () -> Unit = {},
+    onCycleCamera: () -> Unit = {},
+    onRecenterTilt: () -> Unit = {},
+    onSwitchCarLive: (CarPreset) -> Unit = {},
+    onOpenFullGarage: () -> Unit = {},
     onBackToMenu: () -> Unit = {},
     onChangeCircuit: () -> Unit = onBackToMenu,
 ) {
-    BoxWithConstraints(
+    val showTiltControls = tiltSteerEnabled && hasAccelerometer
+    var showInRaceGarage by remember { mutableStateOf(false) }
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .windowInsetsPadding(WindowInsets.safeDrawing)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = 10.dp, vertical = 8.dp),
     ) {
-        val isCompactWidth = maxWidth < 680.dp
-        val steerWidth = if (isCompactWidth) 74.dp else 94.dp
-        val steerHeight = if (isCompactWidth) 70.dp else 82.dp
-        val brakeWidth = if (isCompactWidth) 70.dp else 84.dp
-        val brakeHeight = if (isCompactWidth) 62.dp else 72.dp
-        val gasWidth = if (isCompactWidth) 82.dp else 100.dp
-        val gasHeight = if (isCompactWidth) 72.dp else 86.dp
-        val controlGap = if (isCompactWidth) 8.dp else 10.dp
-
-        // Top HUD bar: Location & Progress | Timer | Sound, Restart & Pause
-        Row(
+        // Top HUD: Template A & B clean sunlit layout leaving the center highway wide open
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.TopCenter),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Top,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            CircuitProgressHeader(telemetry = telemetry, compact = isCompactWidth)
-
-            RaceTimerPill(
-                elapsedMs = telemetry.elapsedMs,
-                bestTimeMs = telemetry.bestTimeMs,
-            )
-
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                FilledTonalIconButton(
-                    onClick = onToggleSound,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .size(48.dp)
-                        .testTag("mute_button"),
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = SlateGlass,
-                        contentColor = if (soundMuted) CrimsonRedline else ElectricCyan,
-                    ),
-                ) {
-                    Icon(
-                        imageVector = if (soundMuted) {
-                            Icons.AutoMirrored.Rounded.VolumeOff
-                        } else {
-                            Icons.AutoMirrored.Rounded.VolumeUp
-                        },
-                        contentDescription = stringResource(R.string.cd_sound_toggle),
-                    )
-                }
-
-                FilledTonalIconButton(
-                    onClick = onRestart,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .size(48.dp)
-                        .testTag("restart_button"),
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = SlateGlass,
-                        contentColor = ElectricCyan,
-                    ),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = stringResource(R.string.cd_restart),
-                    )
-                }
-
-                FilledTonalIconButton(
-                    onClick = {
-                        when (telemetry.status) {
-                            RaceStatus.PAUSED -> onResume()
-                            RaceStatus.RACING -> onPause()
-                            RaceStatus.READY, RaceStatus.FINISHED -> onChangeCircuit()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top,
+            ) {
+                // Top-left: Pause + Digital Clock (00:45) + compact Hearts/Coins + progress strip
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        FilledTonalIconButton(
+                            onClick = {
+                                when (telemetry.status) {
+                                    RaceStatus.PAUSED -> {
+                                        showInRaceGarage = false
+                                        onResume()
+                                    }
+                                    RaceStatus.RACING -> onPause()
+                                    RaceStatus.READY, RaceStatus.FINISHED -> onChangeCircuit()
+                                }
+                            },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(48.dp)
+                                .testTag("pause_button"),
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = Color(0xBB1F2937),
+                                contentColor = Color.White,
+                            ),
+                        ) {
+                            Icon(
+                                imageVector = when (telemetry.status) {
+                                    RaceStatus.PAUSED -> Icons.Rounded.PlayArrow
+                                    RaceStatus.RACING -> Icons.Rounded.Pause
+                                    RaceStatus.READY, RaceStatus.FINISHED -> Icons.Rounded.Close
+                                },
+                                contentDescription = when (telemetry.status) {
+                                    RaceStatus.PAUSED -> stringResource(R.string.cd_resume)
+                                    RaceStatus.RACING -> stringResource(R.string.cd_pause)
+                                    RaceStatus.READY, RaceStatus.FINISHED -> stringResource(R.string.cd_exit_race)
+                                },
+                            )
                         }
-                    },
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .size(48.dp)
-                        .testTag("pause_button"),
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = SlateGlass,
-                        contentColor = TitaniumText,
-                    ),
+                        DigitalClockPill(elapsedMs = telemetry.elapsedMs)
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        LivesHeartsRow(livesLeft = telemetry.livesLeft)
+                        CoinBalancePill(
+                            coins = coinsBalance + telemetry.coinsCollected * 5,
+                            highlight = telemetry.coinFlashIntensity > 0.2f,
+                        )
+                    }
+
+                    CircuitProgressHeader(telemetry = telemetry, compact = true)
+                }
+
+                // Top-right: 3D Speedometer Pod + circular Camera / Garage / Mute / Restart buttons
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    Icon(
-                        imageVector = if (telemetry.status == RaceStatus.PAUSED) {
-                            Icons.Rounded.PlayArrow
-                        } else {
-                            Icons.Rounded.Pause
-                        },
-                        contentDescription = stringResource(R.string.cd_pause),
-                    )
+                    SpeedometerPod(telemetry = telemetry, compact = true)
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        // Circular Camera 3D View Switcher (Template A top-center icon)
+                        FilledTonalIconButton(
+                            onClick = onCycleCamera,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(48.dp)
+                                .testTag("camera_button"),
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = Color(0xBB1F2937),
+                                contentColor = ElectricCyan,
+                            ),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Videocam,
+                                contentDescription = stringResource(R.string.cd_camera_mode),
+                            )
+                        }
+
+                        // Quick Garage Car Picker button (auto-pauses race while selecting)
+                        FilledTonalIconButton(
+                            onClick = {
+                                if (telemetry.status == RaceStatus.RACING) onPause()
+                                showInRaceGarage = true
+                            },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(48.dp)
+                                .testTag("hud_garage_button"),
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = Color(0xBB1F2937),
+                                contentColor = GarageYellow,
+                            ),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DirectionsCar,
+                                contentDescription = stringResource(R.string.cd_open_garage),
+                            )
+                        }
+
+                        FilledTonalIconButton(
+                            onClick = onToggleSound,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(48.dp)
+                                .testTag("mute_button"),
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = Color(0xBB1F2937),
+                                contentColor = if (soundMuted) CrimsonRedline else ElectricCyan,
+                            ),
+                        ) {
+                            Icon(
+                                imageVector = if (soundMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                                contentDescription = stringResource(R.string.cd_sound_toggle),
+                            )
+                        }
+
+                        FilledTonalIconButton(
+                            onClick = onRestart,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(48.dp)
+                                .testTag("restart_button"),
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = Color(0xBB1F2937),
+                                contentColor = Color.White,
+                            ),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = stringResource(R.string.cd_restart),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Transient impact / near-miss banners stay neatly under the top bar
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Start,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    AnimatedVisibility(
+                        visible = telemetry.isCrashedStop || telemetry.wallImpactIntensity > 0.25f,
+                        enter = fadeIn(),
+                        exit = fadeOut(),
+                    ) {
+                        Surface(
+                            color = CrimsonRedline.copy(alpha = 0.92f),
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Warning,
+                                    contentDescription = null,
+                                    tint = TitaniumText,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = if (telemetry.isCrashedStop || telemetry.collisionKind == CollisionKind.TRAFFIC) {
+                                        stringResource(R.string.hud_traffic_impact)
+                                    } else {
+                                        stringResource(R.string.hud_wall_impact)
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TitaniumText,
+                                )
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = telemetry.nearMissFlashIntensity > 0.2f && telemetry.wallImpactIntensity <= 0.2f && !telemetry.isCrashedStop,
+                        enter = fadeIn(),
+                        exit = fadeOut(),
+                    ) {
+                        Surface(
+                            color = SlateGlass,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, ApexGold),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Bolt,
+                                    contentDescription = null,
+                                    tint = ApexGold,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = "${stringResource(R.string.hud_near_miss)} x${telemetry.nearMisses}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ApexGold,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
 
+        // Countdown, GO!, Position, Top-Center DRIFT xN Banner & Speed Vignette
         RaceExtrasOverlay(telemetry = telemetry)
 
-        // Launch prompt, collision crash-stop alert, or near-miss badge
-        Column(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = 64.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            AnimatedVisibility(
-                visible = telemetry.status == RaceStatus.READY && telemetry.countdownSec <= 0f,
-                enter = fadeIn(),
-                exit = fadeOut(),
+        // Ready prompt above the bottom controls
+        if (telemetry.status == RaceStatus.READY && telemetry.countdownSec <= 0f) {
+            Surface(
+                color = SlateGlass,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.5.dp, ElectricCyan),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = if (showTiltControls) 268.dp else 210.dp),
             ) {
-                Surface(
-                    color = SlateGlass,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, ElectricCyan),
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Speed,
-                            contentDescription = null,
-                            tint = ElectricCyan,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Text(
-                            text = "${telemetry.carPreset.displayName.uppercase()}  •  ${stringResource(R.string.hud_ready_prompt)}",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = TitaniumText,
-                        )
-                    }
-                }
-            }
-
-            AnimatedVisibility(
-                visible = telemetry.isCrashedStop || telemetry.wallImpactIntensity > 0.25f,
-                enter = fadeIn(),
-                exit = fadeOut(),
-            ) {
-                Surface(
-                    color = CrimsonRedline.copy(alpha = 0.90f),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.padding(top = 4.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Warning,
-                            contentDescription = null,
-                            tint = TitaniumText,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = if (telemetry.isCrashedStop || telemetry.collisionKind == CollisionKind.TRAFFIC) {
-                                stringResource(R.string.hud_traffic_impact)
-                            } else {
-                                stringResource(R.string.hud_wall_impact)
-                            },
-                            style = MaterialTheme.typography.labelLarge,
-                            color = TitaniumText,
-                        )
-                    }
-                }
-            }
-
-            AnimatedVisibility(
-                visible = telemetry.nearMissFlashIntensity > 0.2f && telemetry.wallImpactIntensity <= 0.2f && !telemetry.isCrashedStop,
-                enter = fadeIn(),
-                exit = fadeOut(),
-            ) {
-                Surface(
-                    color = SlateGlass,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, ApexGold),
-                    modifier = Modifier.padding(top = 4.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Bolt,
-                            contentDescription = null,
-                            tint = ApexGold,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = "${stringResource(R.string.hud_near_miss)} x${telemetry.nearMisses}",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = ApexGold,
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.Speed,
+                        contentDescription = null,
+                        tint = ElectricCyan,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.hud_ready_prompt),
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.sp),
+                        color = TitaniumText,
+                    )
                 }
             }
         }
 
-        // Bottom Controls & Speedometer
+        // Template B Mid-Left & Mid-Right Controls + Bottom Minimap & Curved Steering Bar
         if (telemetry.status == RaceStatus.READY || telemetry.status == RaceStatus.RACING) {
-            Row(
+            // Left thumb column: DRIFT + Template B Disc-Brake pedal
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(bottom = 104.dp),
+                horizontalAlignment = Alignment.Start,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TouchControlPad(
+                    label = stringResource(R.string.control_handbrake),
+                    icon = Icons.Rounded.RotateRight,
+                    contentDescription = stringResource(R.string.cd_handbrake),
+                    tag = "handbrake_button",
+                    active = inputState.handbrake || telemetry.isDrifting,
+                    accentColor = ElectricCyan,
+                    width = 78.dp,
+                    height = 48.dp,
+                    onPressChanged = onHandbrake,
+                )
+                TactilePedalButton(
+                    label = stringResource(R.string.control_brake),
+                    isBrake = true,
+                    contentDescription = stringResource(R.string.cd_brake),
+                    tag = "brake_button",
+                    active = inputState.brake,
+                    onPressChanged = onBrake,
+                    width = 78.dp,
+                    height = 102.dp,
+                )
+            }
+
+            // Right thumb column: NOS canister (Template A) + Template B Accel pedal
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(bottom = 104.dp),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TouchControlPad(
+                    label = stringResource(R.string.control_nitro),
+                    icon = Icons.Rounded.LocalFireDepartment,
+                    contentDescription = stringResource(R.string.cd_nitro),
+                    tag = "nitro_button",
+                    active = inputState.nitro || telemetry.isNitroActive,
+                    accentColor = GarageYellow,
+                    width = 58.dp,
+                    height = 58.dp,
+                    circular = true,
+                    onPressChanged = onNitro,
+                )
+                TactilePedalButton(
+                    label = stringResource(R.string.control_accel),
+                    isBrake = false,
+                    contentDescription = stringResource(R.string.cd_throttle),
+                    tag = "throttle_button",
+                    active = inputState.throttle,
+                    onPressChanged = onThrottle,
+                    width = 78.dp,
+                    height = 102.dp,
+                )
+            }
+
+            // Bottom row: Template B Square Coastal Minimap (left) + Curved Tilt Bar / Steer Arrows (center-right)
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.BottomCenter),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Bottom,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (tiltSteerEnabled) {
-                    Surface(
-                        color = SlateGlass,
-                        shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(1.dp, ElectricCyan),
-                        modifier = Modifier.padding(bottom = 8.dp),
-                    ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    MinimapRadar(telemetry = telemetry)
+
+                    if (showTiltControls) {
                         Column(
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(start = 8.dp),
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Text(
-                                text = stringResource(R.string.action_tilt_mode),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = ElectricCyan,
-                            )
-                            Text(
-                                text = "STEER: ${(inputState.analogSteer * 100).toInt()}%",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TitaniumText,
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Surface(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .height(48.dp)
+                                        .testTag("hud_autogas_toggle")
+                                        .clickable(onClick = onToggleAutoGas),
+                                    color = if (autoGasEnabled) ArcadeGreen.copy(alpha = 0.28f) else Color(0xBB1F2937),
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, if (autoGasEnabled) ArcadeGreen else PanelStroke),
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 10.dp),
+                                    ) {
+                                        Text(
+                                            text = if (autoGasEnabled) "AUTO GAS" else "MANUAL",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                            color = if (autoGasEnabled) ArcadeGreen else SteelMuted,
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .size(48.dp)
+                                        .testTag("hud_tilt_toggle")
+                                        .clickable(onClick = onToggleTilt),
+                                    color = Color(0xBB1F2937),
+                                    shape = CircleShape,
+                                    border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.8f)),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.TouchApp,
+                                            contentDescription = stringResource(R.string.cd_tilt_toggle),
+                                            tint = ElectricCyan,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            CurvedTiltSteerBar(
+                                analogSteer = inputState.analogSteer,
+                                onRecenterTilt = onRecenterTilt,
                             )
                         }
-                    }
-                } else {
-                    Row(horizontalArrangement = Arrangement.spacedBy(controlGap)) {
-                        TouchControlPad(
-                            label = stringResource(R.string.control_steer_left),
-                            icon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                            contentDescription = stringResource(R.string.cd_steer_left),
-                            tag = "steer_left_button",
-                            active = inputState.steerLeft,
-                            accentColor = ElectricCyan,
-                            width = steerWidth,
-                            height = steerHeight,
-                            onPressChanged = onSteerLeft,
-                        )
-                        TouchControlPad(
-                            label = stringResource(R.string.control_steer_right),
-                            icon = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                            contentDescription = stringResource(R.string.cd_steer_right),
-                            tag = "steer_right_button",
-                            active = inputState.steerRight,
-                            accentColor = ElectricCyan,
-                            width = steerWidth,
-                            height = steerHeight,
-                            onPressChanged = onSteerRight,
-                        )
+                    } else {
+                        // Touch steering mode: Template A chevron steer buttons beside the minimap
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(start = 8.dp),
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (hasAccelerometer) {
+                                    Surface(
+                                        color = Color(0xBB1F2937),
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.7f)),
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .height(48.dp)
+                                            .testTag("hud_tilt_toggle"),
+                                        onClick = onToggleTilt,
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.ScreenRotation,
+                                                contentDescription = stringResource(R.string.cd_tilt_toggle),
+                                                tint = ElectricCyan,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Text(
+                                                text = "TILT",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = ElectricCyan,
+                                            )
+                                        }
+                                    }
+                                }
+                                Surface(
+                                    color = if (autoGasEnabled) ArcadeGreen.copy(alpha = 0.25f) else Color(0xBB1F2937),
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, if (autoGasEnabled) ArcadeGreen else PanelStroke),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .height(48.dp)
+                                        .testTag("hud_autogas_toggle"),
+                                    onClick = onToggleAutoGas,
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 10.dp),
+                                    ) {
+                                        Text(
+                                            text = if (autoGasEnabled) "AUTO" else "MAN",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                            color = if (autoGasEnabled) ArcadeGreen else SteelMuted,
+                                        )
+                                    }
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                TouchControlPad(
+                                    label = stringResource(R.string.control_steer_left),
+                                    icon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                                    contentDescription = stringResource(R.string.cd_steer_left),
+                                    tag = "steer_left_button",
+                                    active = inputState.steerLeft,
+                                    accentColor = ElectricCyan,
+                                    width = 76.dp,
+                                    height = 68.dp,
+                                    circular = true,
+                                    onPressChanged = onSteerLeft,
+                                )
+                                TouchControlPad(
+                                    label = stringResource(R.string.control_steer_right),
+                                    icon = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                    contentDescription = stringResource(R.string.cd_steer_right),
+                                    tag = "steer_right_button",
+                                    active = inputState.steerRight,
+                                    accentColor = ElectricCyan,
+                                    width = 76.dp,
+                                    height = 68.dp,
+                                    circular = true,
+                                    onPressChanged = onSteerRight,
+                                )
+                            }
+                        }
                     }
                 }
+            }
+        }
 
-                SpeedometerPod(telemetry = telemetry, compact = isCompactWidth)
+        // Live In-Race Garage Car Picker Sheet (swap any Garage car without leaving the race!)
+        if (showInRaceGarage) {
+            InRaceGarageOverlay(
+                selectedCar = telemetry.carPreset,
+                customizationsByCar = customizationsByCar,
+                onSelectCar = { car ->
+                    onSwitchCarLive(car)
+                },
+                onCloseAndDrive = {
+                    showInRaceGarage = false
+                    if (telemetry.status == RaceStatus.PAUSED) onResume()
+                },
+                onOpenFullGarage = {
+                    showInRaceGarage = false
+                    onOpenFullGarage()
+                },
+            )
+        }
 
-                Column(
-                    horizontalAlignment = Alignment.End,
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+        // Pause Overlay
+        if (telemetry.status == RaceStatus.PAUSED && !showInRaceGarage) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(ObsidianVoid.copy(alpha = 0.74f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 340.dp)
+                        .padding(horizontal = 16.dp),
+                    color = CarbonSurface,
+                    shape = RoundedCornerShape(24.dp),
+                    border = BorderStroke(2.dp, ArcadeBlue),
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(controlGap)) {
-                        TouchControlPad(
-                            label = stringResource(R.string.control_handbrake),
-                            icon = Icons.Rounded.Refresh,
-                            contentDescription = stringResource(R.string.cd_handbrake),
-                            tag = "handbrake_button",
-                            active = inputState.handbrake || telemetry.isDrifting,
-                            accentColor = ElectricCyan,
-                            width = brakeWidth,
-                            height = 48.dp,
-                            onPressChanged = onHandbrake,
-                        )
-                        TouchControlPad(
-                            label = stringResource(R.string.control_nitro),
-                            icon = Icons.Rounded.LocalFireDepartment,
-                            contentDescription = stringResource(R.string.cd_nitro),
-                            tag = "nitro_button",
-                            active = inputState.nitro || telemetry.isNitroActive,
-                            accentColor = ApexGold,
-                            width = gasWidth,
-                            height = 48.dp,
-                            onPressChanged = onNitro,
-                        )
-                    }
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(controlGap),
-                        verticalAlignment = Alignment.Bottom,
+                    Column(
+                        modifier = Modifier
+                            .verticalScroll(rememberScrollState())
+                            .padding(22.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        TouchControlPad(
-                            label = stringResource(R.string.control_brake),
-                            icon = Icons.Rounded.Stop,
-                            contentDescription = stringResource(R.string.cd_brake),
-                            tag = "brake_button",
-                            active = inputState.brake,
-                            accentColor = CrimsonRedline,
-                            width = brakeWidth,
-                            height = brakeHeight,
-                            onPressChanged = onBrake,
+                        Text(
+                            text = stringResource(R.string.pause_title),
+                            style = MaterialTheme.typography.headlineMedium.copy(
+                                fontSize = 28.sp,
+                                fontStyle = FontStyle.Italic,
+                            ),
+                            color = TitaniumText,
                         )
-                        TouchControlPad(
-                            label = stringResource(R.string.control_throttle),
+                        ArcadeButton(
+                            text = stringResource(R.string.action_resume),
+                            style = ArcadeButtonStyle.GREEN,
                             icon = Icons.Rounded.PlayArrow,
-                            contentDescription = stringResource(R.string.cd_throttle),
-                            tag = "throttle_button",
-                            active = inputState.throttle,
-                            accentColor = MintGrip,
-                            width = gasWidth,
-                            height = gasHeight,
-                            onPressChanged = onThrottle,
+                            onClick = onResume,
+                            height = 54.dp,
+                            tag = "resume_button",
+                        )
+                        ArcadeButton(
+                            text = stringResource(R.string.garage_swap_title),
+                            style = ArcadeButtonStyle.ORANGE,
+                            icon = Icons.Rounded.DirectionsCar,
+                            onClick = { showInRaceGarage = true },
+                            height = 50.dp,
+                            tag = "pause_garage_button",
+                        )
+                        ArcadeButton(
+                            text = stringResource(R.string.action_restart),
+                            style = ArcadeButtonStyle.BLUE,
+                            icon = Icons.Rounded.Refresh,
+                            onClick = onRestart,
+                            height = 50.dp,
+                            tag = "pause_restart_button",
+                        )
+                        if (hasAccelerometer) {
+                            ArcadeButton(
+                                text = if (tiltSteerEnabled) "TILT: ON" else "TILT: OFF",
+                                style = ArcadeButtonStyle.ORANGE,
+                                icon = if (tiltSteerEnabled) Icons.Rounded.ScreenRotation else Icons.Rounded.TouchApp,
+                                onClick = onToggleTilt,
+                                height = 48.dp,
+                                tag = "tilt_toggle_button",
+                            )
+                        }
+                        ArcadeButton(
+                            text = stringResource(R.string.action_main_menu),
+                            style = ArcadeButtonStyle.RED,
+                            icon = Icons.Rounded.Home,
+                            onClick = onBackToMenu,
+                            height = 50.dp,
+                            tag = "pause_menu_button",
                         )
                     }
                 }
             }
         }
 
-        // Pause Overlay
-        if (telemetry.status == RaceStatus.PAUSED) {
+        // Finish / Game Over Overlay
+        if (telemetry.status == RaceStatus.FINISHED) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(ObsidianVoid.copy(alpha = 0.72f)),
+                    .background(ObsidianVoid.copy(alpha = 0.80f)),
                 contentAlignment = Alignment.Center,
             ) {
                 Surface(
-                    modifier = Modifier.widthIn(max = 410.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 360.dp)
+                        .padding(horizontal = 12.dp)
+                        .testTag("finish_overlay"),
                     color = CarbonSurface,
-                    shape = RoundedCornerShape(20.dp),
-                    border = BorderStroke(1.dp, ElectricCyan),
+                    shape = RoundedCornerShape(24.dp),
+                    border = BorderStroke(2.dp, GarageYellow),
                 ) {
                     Column(
                         modifier = Modifier
@@ -576,112 +902,6 @@ fun RaceHudOverlay(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text(
-                            text = stringResource(R.string.pause_title),
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = TitaniumText,
-                        )
-                        Button(
-                            onClick = onResume,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .minimumInteractiveComponentSize()
-                                .testTag("resume_button"),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = ElectricCyan,
-                                contentColor = ObsidianVoid,
-                            ),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.action_resume),
-                                style = MaterialTheme.typography.labelLarge,
-                            )
-                        }
-                        if (hasAccelerometer) {
-                            OutlinedButton(
-                                onClick = onToggleTilt,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("tilt_toggle_button"),
-                                border = BorderStroke(1.dp, PanelStroke),
-                            ) {
-                                Text(
-                                    text = if (tiltSteerEnabled) {
-                                        "STEERING: ${stringResource(R.string.action_tilt_mode)}"
-                                    } else {
-                                        "STEERING: ${stringResource(R.string.action_touch_mode)}"
-                                    },
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = TitaniumText,
-                                )
-                            }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            OutlinedButton(
-                                onClick = onRestart,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("pause_restart_button"),
-                                border = BorderStroke(1.dp, CrimsonRedline),
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.action_restart),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = CrimsonRedline,
-                                )
-                            }
-                            OutlinedButton(
-                                onClick = onBackToMenu,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("pause_menu_button"),
-                                border = BorderStroke(1.dp, PanelStroke),
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.action_main_menu),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = TitaniumText,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Finish Overlay
-        if (telemetry.status == RaceStatus.FINISHED) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.radialGradient(
-                            colors = listOf(ObsidianVoid.copy(alpha = 0.65f), ObsidianVoid.copy(alpha = 0.88f)),
-                        ),
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Surface(
-                    modifier = Modifier
-                        .widthIn(max = 480.dp)
-                        .testTag("finish_overlay"),
-                    color = CarbonSurface,
-                    shape = RoundedCornerShape(22.dp),
-                    border = BorderStroke(1.5.dp, ApexGold),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .verticalScroll(rememberScrollState())
-                            .padding(18.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -689,135 +909,256 @@ fun RaceHudOverlay(
                             Icon(
                                 imageVector = Icons.Rounded.Flag,
                                 contentDescription = null,
-                                tint = ApexGold,
-                                modifier = Modifier.size(24.dp),
+                                tint = ArcadeRed,
+                                modifier = Modifier.size(28.dp),
                             )
                             Text(
                                 text = stringResource(R.string.finish_title),
-                                style = MaterialTheme.typography.headlineMedium,
+                                style = MaterialTheme.typography.headlineMedium.copy(
+                                    fontSize = 22.sp,
+                                    fontStyle = FontStyle.Italic,
+                                ),
                                 color = TitaniumText,
                             )
                         }
 
                         if (telemetry.isNewRecord) {
                             Surface(
-                                color = ApexGold.copy(alpha = 0.2f),
+                                color = GarageYellow,
                                 shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(1.dp, ApexGold),
                             ) {
                                 Text(
                                     text = stringResource(R.string.finish_new_record),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = ApexGold,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp),
+                                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.sp),
+                                    color = ObsidianVoid,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                                 )
                             }
                         }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Box(modifier = Modifier.weight(1f)) {
-                                StatBadgeRow(
-                                    label = stringResource(R.string.stat_final_time),
-                                    value = formatRaceTime(telemetry.elapsedMs),
-                                    accent = ElectricCyan,
-                                )
-                            }
-                            Box(modifier = Modifier.weight(1f)) {
-                                StatBadgeRow(
-                                    label = stringResource(R.string.stat_top_speed),
-                                    value = "${telemetry.topSpeedKmh} ${stringResource(R.string.hud_speed_unit)}",
-                                    accent = ApexGold,
-                                )
-                            }
+                        StatBadgeRow(
+                            label = stringResource(R.string.stat_final_time),
+                            value = formatRaceTime(telemetry.elapsedMs),
+                            accent = GarageYellow,
+                        )
+                        if (telemetry.racerCount > 1) {
+                            StatBadgeRow(
+                                label = stringResource(R.string.stat_position),
+                                value = "${ordinalLabel(telemetry.racePosition)} / ${telemetry.racerCount}",
+                                accent = if (telemetry.racePosition == 1) GarageYellow else ElectricCyan,
+                            )
                         }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Box(modifier = Modifier.weight(1f)) {
-                                StatBadgeRow(
-                                    label = stringResource(R.string.stat_near_misses),
-                                    value = telemetry.nearMisses.toString(),
-                                    accent = MintGrip,
-                                )
-                            }
-                            Box(modifier = Modifier.weight(1f)) {
-                                StatBadgeRow(
-                                    label = stringResource(R.string.stat_traffic_hits),
-                                    value = "${telemetry.carHits} / ${telemetry.wallHits}",
-                                    accent = if (telemetry.carHits + telemetry.wallHits == 0) MintGrip else CrimsonRedline,
-                                )
-                            }
-                        }
+                        StatBadgeRow(
+                            label = stringResource(R.string.stat_top_speed),
+                            value = "${telemetry.topSpeedKmh} ${stringResource(R.string.hud_speed_unit)}",
+                            accent = ElectricCyan,
+                        )
+                        StatBadgeRow(
+                            label = stringResource(R.string.stat_drift_score),
+                            value = telemetry.driftTotalScore.toString(),
+                            accent = MintGrip,
+                        )
+                        StatBadgeRow(
+                            label = stringResource(R.string.stat_score),
+                            value = "${telemetry.score} (BEST ${maxOf(highScore, telemetry.score)})",
+                            accent = GarageYellow,
+                        )
+                        StatBadgeRow(
+                            label = stringResource(R.string.stat_coins),
+                            value = "+${telemetry.coinsCollected * 5 + 150}",
+                            accent = ApexGold,
+                        )
+                        StatBadgeRow(
+                            label = stringResource(R.string.stat_near_misses),
+                            value = telemetry.nearMisses.toString(),
+                            accent = ApexGold,
+                        )
+                        StatBadgeRow(
+                            label = stringResource(R.string.stat_traffic_hits),
+                            value = "${telemetry.carHits} / ${telemetry.wallHits}",
+                            accent = if (telemetry.carHits + telemetry.wallHits == 0) MintGrip else CrimsonRedline,
+                        )
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        Spacer(modifier = Modifier.height(4.dp))
+                        ArcadeButton(
+                            text = stringResource(R.string.action_race_again),
+                            style = ArcadeButtonStyle.GREEN,
+                            icon = Icons.Rounded.Refresh,
+                            onClick = onRestart,
+                            height = 54.dp,
+                            tag = "race_again_button",
+                        )
+                        ArcadeButton(
+                            text = stringResource(R.string.action_main_menu),
+                            style = ArcadeButtonStyle.BLUE,
+                            icon = Icons.Rounded.Home,
+                            onClick = onBackToMenu,
+                            height = 52.dp,
+                            tag = "back_to_menu_button",
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Compact Garage car switcher sheet overlaid right on top of the live 3D race viewport.
+ */
+@Composable
+private fun InRaceGarageOverlay(
+    selectedCar: CarPreset,
+    customizationsByCar: Map<CarPreset, CarCustomization>,
+    onSelectCar: (CarPreset) -> Unit,
+    onCloseAndDrive: () -> Unit,
+    onOpenFullGarage: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ObsidianVoid.copy(alpha = 0.62f))
+            .testTag("in_race_garage_sheet"),
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 520.dp)
+                .padding(8.dp),
+            color = CarbonSurface.copy(alpha = 0.96f),
+            shape = RoundedCornerShape(22.dp),
+            border = BorderStroke(1.8.dp, GarageYellow.copy(alpha = 0.85f)),
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DirectionsCar,
+                            contentDescription = null,
+                            tint = GarageYellow,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Text(
+                            text = stringResource(R.string.garage_swap_title),
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontStyle = FontStyle.Italic,
+                            ),
+                            color = TitaniumText,
+                        )
+                    }
+                    FilledTonalIconButton(
+                        onClick = onCloseAndDrive,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(48.dp)
+                            .testTag("in_race_garage_close"),
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = SlateGlass,
+                            contentColor = TitaniumText,
+                        ),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = stringResource(R.string.cd_resume),
+                        )
+                    }
+                }
+
+                LazyRow(
+                    modifier = Modifier.testTag("in_race_garage_carousel"),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(horizontal = 2.dp),
+                ) {
+                    items(CarPreset.entries, key = { it.name }) { car ->
+                        val custom = customizationsByCar[car]
+                            ?: CarCustomization(favorite = car == CarPreset.WILDKING_V8)
+                        val isSelected = car == selectedCar
+                        val rating = car.classScore + custom.classRatingBonus()
+                        Surface(
+                            modifier = Modifier
+                                .width(136.dp)
+                                .testTag("quick_car_${car.name.lowercase()}")
+                                .clickable { onSelectCar(car) },
+                            color = if (isSelected) Color(0xFF1E293B) else ObsidianVoid.copy(alpha = 0.72f),
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(
+                                width = if (isSelected) 2.2.dp else 1.dp,
+                                color = if (isSelected) GarageYellow else PanelStroke,
+                            ),
                         ) {
-                            if (telemetry.racerCount > 1) {
-                                Box(modifier = Modifier.weight(1f)) {
-                                    StatBadgeRow(
-                                        label = stringResource(R.string.stat_position),
-                                        value = "${ordinalLabel(telemetry.racePosition)} / ${telemetry.racerCount}",
-                                        accent = if (telemetry.racePosition == 1) ApexGold else ElectricCyan,
+                            Column(
+                                modifier = Modifier.padding(8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                CarSilhouetteCanvas(
+                                    preset = car,
+                                    customization = custom,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(54.dp),
+                                )
+                                Text(
+                                    text = car.displayName.uppercase(),
+                                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 10.sp),
+                                    color = if (isSelected) GarageYellow else TitaniumText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = "${car.classBadge} $rating",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                        color = ElectricCyan,
+                                    )
+                                    Text(
+                                        text = "${custom.effectiveTopSpeedKmh(car)} KM/H",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
+                                        color = SteelMuted,
                                     )
                                 }
                             }
-                            Box(modifier = Modifier.weight(1f)) {
-                                StatBadgeRow(
-                                    label = stringResource(R.string.stat_drift_score),
-                                    value = telemetry.driftTotalScore.toString(),
-                                    accent = ElectricCyan,
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            OutlinedButton(
-                                onClick = onBackToMenu,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(50.dp)
-                                    .testTag("back_to_menu_button"),
-                                border = BorderStroke(1.dp, PanelStroke),
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.action_main_menu),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = TitaniumText,
-                                )
-                            }
-                            Button(
-                                onClick = onRestart,
-                                modifier = Modifier
-                                    .weight(1.2f)
-                                    .height(50.dp)
-                                    .testTag("race_again_button"),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = ElectricCyan,
-                                    contentColor = ObsidianVoid,
-                                ),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Refresh,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = stringResource(R.string.action_race_again),
-                                    style = MaterialTheme.typography.labelLarge,
-                                )
-                            }
                         }
                     }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    ArcadeButton(
+                        text = stringResource(R.string.garage_open_full),
+                        style = ArcadeButtonStyle.BLUE,
+                        onClick = onOpenFullGarage,
+                        height = 48.dp,
+                        tag = "open_full_garage_button",
+                        modifier = Modifier.weight(1f),
+                    )
+                    ArcadeButton(
+                        text = stringResource(R.string.garage_drive_now),
+                        style = ArcadeButtonStyle.GREEN,
+                        icon = Icons.Rounded.PlayArrow,
+                        onClick = onCloseAndDrive,
+                        height = 48.dp,
+                        tag = "drive_selected_car_button",
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
         }

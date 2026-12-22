@@ -6,7 +6,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -188,30 +190,45 @@ fun RaceExtrasOverlay(
             }
         }
 
-        // Drift score: builds while sliding, banks when the drift ends cleanly
+        // Drift indicator: Template B top-center glowing amber DRIFT xN + glowing horizontal bar
         if (racing && (telemetry.isDrifting || telemetry.driftPendingScore > 0)) {
-            Surface(
+            val multiplierText = "x${telemetry.driftMultiplier}.${((telemetry.driftPendingScore / 120) % 10)}"
+            val barProgress = (telemetry.driftPendingScore / 1200f).coerceIn(0.14f, 1f)
+            Column(
                 modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = 4.dp),
-                color = SlateGlass,
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.5.dp, ElectricCyan),
+                    .align(Alignment.TopCenter)
+                    .padding(top = 92.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                Surface(
+                    color = Color(0x660F172A),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, ApexGold.copy(alpha = 0.65f)),
                 ) {
                     Text(
-                        text = stringResource(R.string.hud_drift_label) +
-                            if (telemetry.driftMultiplier > 1) "  x${telemetry.driftMultiplier}" else "",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = ElectricCyan,
+                        text = "${stringResource(R.string.hud_drift_label)} $multiplierText  +${telemetry.driftPendingScore}",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+                        ),
+                        color = ApexGold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp),
                     )
-                    Text(
-                        text = telemetry.driftPendingScore.toString(),
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = TitaniumText,
+                }
+                Box(
+                    modifier = Modifier
+                        .background(Color(0x99111827), RoundedCornerShape(6.dp))
+                        .padding(1.5.dp),
+                ) {
+                    androidx.compose.material3.LinearProgressIndicator(
+                        progress = { barProgress },
+                        modifier = Modifier
+                            .width(164.dp)
+                            .height(8.dp)
+                            .align(Alignment.Center),
+                        color = ApexGold,
+                        trackColor = Color(0x661F2937),
+                        strokeCap = androidx.compose.ui.graphics.StrokeCap.Round,
                     )
                 }
             }

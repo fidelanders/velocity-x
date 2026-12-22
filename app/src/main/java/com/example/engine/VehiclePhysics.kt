@@ -149,6 +149,30 @@ class VehiclePhysics(
     var finishTimeSec: Float = 0f
         private set
 
+    // ---- Template 1 & 2 additions: collectible gold coins, score & lives --------------------
+    class CoinPickup(
+        var distance: Float = 0f,
+        var lateralOffset: Float = 0f,
+        var x: Float = 0f,
+        var y: Float = 0f,
+        var z: Float = 0f,
+        var collected: Boolean = false,
+    )
+
+    val coins: List<CoinPickup> = List(COIN_POOL_SIZE) { CoinPickup() }
+    var coinsCollected: Int = 0
+        private set
+    var coinFlashIntensity: Float = 0f
+        private set
+    var livesLeft: Int = 3
+        private set
+    var score: Int = 0
+        private set
+    private val radarRoadBuffer = FloatArray(RADAR_ROAD_COUNT * 2)
+    private val radarBlipBuffer = FloatArray(RADAR_BLIP_COUNT * 3) // dx, dz, kind (0=traffic, 1=rival, 2=coin)
+    private var lastRadarDist: Float = -100f
+    private var coinRandomSeed: Long = 1337L
+
     private var hintSampleIndex: Int = 0
     private var wallHitCooldownSec: Float = 0f
     private var trafficHitCooldownSec: Float = 0f
@@ -251,12 +275,49 @@ class VehiclePhysics(
         impactCounter = 0
         lastImpactStrength = 0f
         finishTimeSec = 0f
+        coinsCollected = 0
+        coinFlashIntensity = 0f
+        livesLeft = 3
+        score = 0
+        lastRadarDist = -100f
+        coinRandomSeed = track.seed xor 0x5A5A5A5AL
+        resetCoins()
         trafficManager.reset(
             track = track,
             trafficCount = sessionConfig.gameMode.trafficCount,
             rivalCount = sessionConfig.gameMode.rivalCount,
             playerPreset = sessionConfig.carPreset,
         )
+    }
+
+    private fun resetCoins() {
+        val hw = (track.location.roadHalfWidth - 2.2f).coerceAtLeast(3f)
+        val laneOptions = floatArrayOf(-hw * 0.62f, 0f, hw * 0.62f)
+        var d = 52f
+        var idx = 0
+        while (idx < coins.size) {
+            coinRandomSeed = coinRandomSeed * 6364136223846793005L + 1442695040888963407L
+            val laneIdx = ((coinRandomSeed ushr 16).toInt() and 0x7FFFFFFF) % laneOptions.size
+            val lane = laneOptions[laneIdx]
+            // Spawn lines of 4 coins down a lane just like Template 1!
+            for (k in 0 until 4) {
+                if (idx >= coins.size) break
+                placeCoin(coins[idx], d + k * 7.5f, lane)
+                idx++
+            }
+            d += 62f
+        }
+    }
+
+    private fun placeCoin(coin: CoinPickup, distance: Float, lateral: Float) {
+        val clampedDist = distance.coerceIn(20f, track.totalBuiltLength - 10f)
+        val s = track.sampleAtDistance(clampedDist)
+        coin.distance = clampedDist
+        coin.lateralOffset = lateral
+        coin.x = s.x + s.rightX * lateral
+        coin.y = s.y + 0.95f
+        coin.z = s.z + s.rightZ * lateral
+        coin.collected = false
     }
 
     fun pause() {
@@ -298,6 +359,7 @@ class VehiclePhysics(
         crashRecoveryTimerSec = max(0f, crashRecoveryTimerSec - dt)
         wallImpactIntensity = max(0f, wallImpactIntensity - dt * 2.4f)
         nearMissFlashIntensity = max(0f, nearMissFlashIntensity - dt * 2.2f)
+        coinFlashIntensity = max(0f, coinFlashIntensity - dt * 2.6f)
         goFlashSec = max(0f, goFlashSec - dt)
         shiftCutSec = max(0f, shiftCutSec - dt)
         gearCooldownSec = max(0f, gearCooldownSec - dt)
@@ -309,6 +371,7 @@ class VehiclePhysics(
         isScraping = false
 
         val carPreset = sessionConfig.carPreset
+        val custom = sessionConfig.customization
         val canMove = crashRecoveryTimerSec <= 0f
         val speedAbs = abs(forwardSpeed)
 
@@ -323,7 +386,7 @@ class VehiclePhysics(
         wasNitro = wantsNitro
         isNitroActive = wantsNitro
         if (isNitroActive) {
-            nitroNormalized = max(0f, nitroNormalized - 0.34f * dt)
+            nitroNormalized = max(0f, nitroNormalized - 0.34f * custom.nitroDrainMultiplier * dt)
         } else {
             nitroNormalized = min(1f, nitroNormalized + 0.05f * dt)
         }
@@ -334,12 +397,12 @@ class VehiclePhysics(
             nitroNormalized = min(1f, nitroNormalized + 0.055f * dt)
         }
 
-        val maxForwardSpeed = carPreset.maxSpeedMetersPerSec *
-            (if (isNitroActive) 1.18f else 1.0f) *
+        val maxForwardSpeed = carPreset.maxSpeedMetersPerSec * custom.speedMultiplier *
+            (if (isNitroActive) 1.18f + custom.nitroPowerBonus else 1.0f) *
             (if (isDrafting) 1.03f else 1.0f)
         val maxReverseSpeed = -16.0f
-        var engineAccel = carPreset.accelPower *
-            (if (isNitroActive) 1.38f else 1.0f) *
+        var engineAccel = carPreset.accelPower * custom.accelMultiplier *
+            (if (isNitroActive) 1.38f + custom.nitroPowerBonus else 1.0f) *
             (if (nitroKickSec > 0f) 1.0f + 0.45f * (nitroKickSec / 0.40f) else 1.0f) *
             (if (launchBoostSec > 0f) 1.0f + 0.45f * min(1f, launchBoostSec / 0.6f) else 1.0f) *
             (if (isDrafting) 1.07f else 1.0f)
@@ -445,7 +508,7 @@ class VehiclePhysics(
         val gripBlend = if (gripTarget > gripLoss) 14f else 3.4f
         gripLoss = lerp(gripLoss, gripTarget, 1f - expDecay(gripBlend, dt))
 
-        val effGrip = carPreset.gripFactor * gripScale * lerp(1f, 0.38f, gripLoss)
+        val effGrip = carPreset.gripFactor * custom.gripMultiplier * gripScale * lerp(1f, 0.38f, gripLoss)
         lateralSpeed *= expDecay(effGrip, dt)
 
         // Hard clamp: never let the car travel fully sideways
@@ -457,11 +520,12 @@ class VehiclePhysics(
 
         // ---- visual body motion ------------------------------------------------------------
         val slipVisual = slipAngle.coerceIn(-0.6f, 0.6f)
-        val steerVisualTarget = lerp(steerCmd * 0.44f, slipVisual, gripLoss * 0.85f)
-        steerVisualAngle = lerp(steerVisualAngle, steerVisualTarget, 1f - expDecay(14f, dt))
+        // Always turn front wheels immediately with steerCmd so tilting the phone visibly rotates them
+        val steerVisualTarget = lerp(steerCmd * 0.56f, slipVisual, gripLoss * 0.85f)
+        steerVisualAngle = lerp(steerVisualAngle, steerVisualTarget, 1f - expDecay(18f, dt))
         val lateralG = (forwardSpeed * yawRate / 55f).coerceIn(-1f, 1f)
-        val targetRoll = -lateralG * 0.085f
-        bodyRollRad = lerp(bodyRollRad, targetRoll, 1f - expDecay(10f, dt))
+        val targetRoll = -lateralG * 0.085f - steerCmd * 0.028f
+        bodyRollRad = lerp(bodyRollRad, targetRoll, 1f - expDecay(12f, dt))
         bodyPitchRad = lerp(bodyPitchRad, targetPitch, 1f - expDecay(10f, dt))
         wheelSpinRad = (wheelSpinRad + (forwardSpeed / 0.36f) * dt) % (2f * PI.toFloat())
 
@@ -500,15 +564,17 @@ class VehiclePhysics(
         currentDistance = scratchProjection.distance
         currentLateralMeters = scratchProjection.lateralOffset
 
-        // Vehicle-to-vehicle collisions
+        // Vehicle-to-vehicle collisions + highway gold coin pickup
         if (status == RaceStatus.RACING) {
-            resolveVehicleInteractions(scratchProjection)
+            resolveVehicleInteractions(dt, scratchProjection)
+            updateCoins()
             track.projectPointInto(x, z, hintSampleIndex, scratchProjection)
             currentDistance = scratchProjection.distance
             currentLateralMeters = scratchProjection.lateralOffset
         }
 
         resolveWall(dt)
+        score = (currentDistance * 0.25f).toInt() + coinsCollected * 25 + nearMisses * 60 + driftTotalScore
 
         val kmh = (abs(forwardSpeed) * 3.6f).toInt()
         if (kmh > topSpeedKmh && status == RaceStatus.RACING) {
@@ -519,6 +585,28 @@ class VehiclePhysics(
             status = RaceStatus.FINISHED
             finishTimeSec = elapsedMs / 1000f
             bankDrift()
+            score = (currentDistance * 0.25f).toInt() + coinsCollected * 25 + nearMisses * 60 + driftTotalScore + 500
+        }
+    }
+
+    private fun updateCoins() {
+        val hw = (track.location.roadHalfWidth - 2.2f).coerceAtLeast(3f)
+        val laneOptions = floatArrayOf(-hw * 0.62f, 0f, hw * 0.62f)
+        for (i in coins.indices) {
+            val c = coins[i]
+            val delta = c.distance - currentDistance
+            if (!c.collected && abs(delta) < 3.4f && abs(c.lateralOffset - currentLateralMeters) < 2.2f) {
+                c.collected = true
+                coinsCollected += 1
+                coinFlashIntensity = 1.0f
+                nitroNormalized = min(1f, nitroNormalized + 0.04f)
+            }
+            if (delta < -28f && c.distance + 320f < track.finishDistance) {
+                coinRandomSeed = coinRandomSeed * 6364136223846793005L + 1442695040888963407L
+                val lane = laneOptions[((coinRandomSeed ushr 16).toInt() and 0x7FFFFFFF) % laneOptions.size]
+                val nextDist = currentDistance + 240f + (i % 4) * 7.5f
+                placeCoin(c, nextDist, lane)
+            }
         }
     }
 
@@ -528,9 +616,11 @@ class VehiclePhysics(
 
     /** Returns true when the race is (now) running and the normal step should continue. */
     private fun stepGrid(dt: Float, input: ControlInput): Boolean {
-        val idleT = 1f - expDecay(10f, dt)
-        steerVisualAngle = lerp(steerVisualAngle, 0f, idleT)
-        bodyRollRad = lerp(bodyRollRad, 0f, idleT)
+        val idleT = 1f - expDecay(14f, dt)
+        // Even while sitting on the grid, tilting the phone visibly turns front wheels & banks body!
+        val previewSteer = input.combinedSteer
+        steerVisualAngle = lerp(steerVisualAngle, previewSteer * 0.52f, idleT)
+        bodyRollRad = lerp(bodyRollRad, -previewSteer * 0.032f, idleT)
         bodyPitchRad = lerp(bodyPitchRad, 0f, idleT)
 
         if (!countdownActive) {
@@ -758,14 +848,14 @@ class VehiclePhysics(
         lateralOffsetNormalized = side
     }
 
-    private fun resolveVehicleInteractions(projection: TrackProjection) {
+    private fun resolveVehicleInteractions(dt: Float, projection: TrackProjection) {
         val cars = trafficManager.cars
-        for (i in cars.indices) interactWith(cars[i], projection)
+        for (i in cars.indices) interactWith(dt, cars[i], projection)
         val rivals = trafficManager.rivals
-        for (i in rivals.indices) interactWith(rivals[i], projection)
+        for (i in rivals.indices) interactWith(dt, rivals[i], projection)
     }
 
-    private fun interactWith(other: TrafficCar, projection: TrackProjection) {
+    private fun interactWith(dt: Float, other: TrafficCar, projection: TrackProjection) {
         val ds = currentDistance - other.distance
         val dLat = currentLateralMeters - other.lateralOffset
 
@@ -774,9 +864,11 @@ class VehiclePhysics(
             val overlapLat = 2.25f - abs(dLat)
 
             if (trafficHitCooldownSec <= 0f && !other.crashed) {
+                val dmgMul = sessionConfig.customization.crashDamageMultiplier
                 carHits += 1
+                if (livesLeft > 0) livesLeft -= 1
                 trafficHitCooldownSec = 0.70f
-                crashRecoveryTimerSec = 0.30f
+                crashRecoveryTimerSec = 0.30f * dmgMul
                 collisionKind = CollisionKind.TRAFFIC
                 loseDrift()
 
@@ -796,7 +888,7 @@ class VehiclePhysics(
                 if (isSideSwipe) {
                     closing = max(0f, -kickSign * lat)
                     lat = kickSign * max(2.2f, closing * 0.35f)
-                    along *= 0.92f
+                    along *= (1f - 0.08f * dmgMul)
                     x += projection.rightX * (kickSign * overlapLat)
                     z += projection.rightZ * (kickSign * overlapLat)
                     other.targetLateralOffset = (other.lateralOffset - kickSign * 3.4f)
@@ -806,7 +898,8 @@ class VehiclePhysics(
                 } else if (ds <= 0f) {
                     // we ran into the back of it: keep a share of the closing speed, shove it forward
                     closing = max(0f, along - other.speedMetersPerSec)
-                    along = other.speedMetersPerSec + closing * 0.30f
+                    val keepShare = lerp(0.58f, 0.30f, dmgMul)
+                    along = other.speedMetersPerSec + closing * keepShare
                     other.speedMetersPerSec = min(other.speedMetersPerSec + closing * 0.60f, max(along + 8f, 10f))
                     val playerBack = max(1.6f, overlapLong - 2.4f)
                     x -= projection.tangentX * playerBack
@@ -837,10 +930,11 @@ class VehiclePhysics(
                     (closing / 30f).coerceIn(0.35f, 1f),
                 )
             } else {
-                // Glancing past a crashed / just-hit car: push clear without trapping speed at 0
+                // Glancing past a crashed / just-hit car: smoothly push clear without teleporting at 120Hz
                 val pushSide = if (dLat >= 0f) 1f else -1f
-                x += projection.rightX * (pushSide * 0.55f)
-                z += projection.rightZ * (pushSide * 0.55f)
+                val pushStep = min(overlapLat, 10f * dt)
+                x += projection.rightX * (pushSide * pushStep)
+                z += projection.rightZ * (pushSide * pushStep)
                 if (abs(ds) < 3.6f && abs(dLat) < 1.6f) {
                     forwardSpeed = forwardSpeed.coerceAtMost(max(other.speedMetersPerSec + 6f, 12f))
                 }
@@ -880,7 +974,7 @@ class VehiclePhysics(
         } else {
             rpmDisplay
         }
-        val progress = ((currentDistance - 12f) / (track.finishDistance - 12f)).coerceIn(0f, 1f)
+        val progress = ((currentDistance - 12f) / (track.finishDistance - 12f).coerceAtLeast(1f)).coerceIn(0f, 1f)
         val finished = status == RaceStatus.FINISHED
         val racers = 1 + trafficManager.rivals.size
         val position = trafficManager.playerPosition(
@@ -889,6 +983,11 @@ class VehiclePhysics(
             playerFinishSec = finishTimeSec,
             finishDistance = track.finishDistance,
         )
+
+        if (abs(currentDistance - lastRadarDist) >= 1.5f) {
+            lastRadarDist = currentDistance
+            updateRadarBuffers()
+        }
 
         return RaceTelemetry(
             status = status,
@@ -933,7 +1032,64 @@ class VehiclePhysics(
             gearShiftCounter = shiftCounter,
             isRevLimiter = isRevLimiter,
             isScraping = isScraping,
+            coinsCollected = coinsCollected,
+            coinFlashIntensity = coinFlashIntensity,
+            livesLeft = livesLeft,
+            score = score,
+            steerVisualDeg = Math.toDegrees(steerVisualAngle.toDouble()).toFloat(),
+            radarRoadPoints = radarRoadBuffer,
+            radarBlips = radarBlipBuffer,
         )
+    }
+
+    private fun updateRadarBuffers() {
+        val fwdX = sin(yaw)
+        val fwdZ = -cos(yaw)
+        val rightX = cos(yaw)
+        val rightZ = sin(yaw)
+        val range = 95f
+
+        for (i in 0 until RADAR_ROAD_COUNT) {
+            val dist = currentDistance - 15f + i * 11f
+            val s = track.sampleAtDistance(dist.coerceIn(0f, track.totalBuiltLength))
+            val wx = s.x - x
+            val wz = s.z - z
+            val localX = ((wx * rightX + wz * rightZ) / range).coerceIn(-1.2f, 1.2f)
+            val localZ = ((wx * fwdX + wz * fwdZ) / range).coerceIn(-1.2f, 1.2f)
+            radarRoadBuffer[i * 2] = localX
+            radarRoadBuffer[i * 2 + 1] = localZ
+        }
+
+        var bIdx = 0
+        fun pushBlip(wx: Float, wz: Float, kind: Float) {
+            if (bIdx >= RADAR_BLIP_COUNT) return
+            val dx = wx - x
+            val dz = wz - z
+            val lx = (dx * rightX + dz * rightZ) / range
+            val lz = (dx * fwdX + dz * fwdZ) / range
+            if (lx * lx + lz * lz <= 1.0f) {
+                radarBlipBuffer[bIdx * 3] = lx
+                radarBlipBuffer[bIdx * 3 + 1] = lz
+                radarBlipBuffer[bIdx * 3 + 2] = kind
+                bIdx++
+            }
+        }
+        for (i in trafficManager.rivals.indices) {
+            val c = trafficManager.rivals[i]
+            if (c.distance - currentDistance in -20f..110f) pushBlip(c.x, c.z, 1f)
+        }
+        for (i in trafficManager.cars.indices) {
+            val c = trafficManager.cars[i]
+            if (c.distance - currentDistance in -20f..110f) pushBlip(c.x, c.z, 0f)
+        }
+        for (i in coins.indices) {
+            val c = coins[i]
+            if (!c.collected && c.distance - currentDistance in 0f..90f) pushBlip(c.x, c.z, 2f)
+        }
+        while (bIdx < RADAR_BLIP_COUNT) {
+            radarBlipBuffer[bIdx * 3 + 2] = -1f
+            bIdx++
+        }
     }
 
     private fun lerp(a: Float, b: Float, t: Float): Float {
@@ -955,5 +1111,8 @@ class VehiclePhysics(
     companion object {
         /** Top speed of each gear as a fraction of the car's top speed. */
         private val GEAR_TOP_FRACTION = floatArrayOf(0.20f, 0.36f, 0.54f, 0.72f, 0.88f, 1.0f)
+        private const val COIN_POOL_SIZE = 48
+        private const val RADAR_ROAD_COUNT = 12
+        private const val RADAR_BLIP_COUNT = 18
     }
 }
