@@ -118,7 +118,8 @@ class VehiclePhysicsTest {
     fun tracksAreRealRaceLengthAndChunked() {
         for (location in CircuitLocation.entries) {
             val track = TrackDefinition.forLocation(location, seed = 5L)
-            assertTrue("${location.name} should be at least 4km", track.finishDistance >= 4000f)
+            val minLen = if (location == CircuitLocation.POLY_CIRCUIT) 1200f else 4000f
+            assertTrue("${location.name} should be at least ${minLen}m", track.finishDistance >= minLen)
             assertTrue(track.chunkCount * TrackDefinition.CHUNK_SAMPLES >= track.samples.lastIndex)
         }
     }
@@ -440,5 +441,29 @@ class VehiclePhysicsTest {
         assertEquals(CarPreset.LAGOS_APEX, physics.sessionConfig.carPreset)
         assertEquals(RaceStatus.RACING, physics.status)
         assertTrue("Distance should continue advancing after live swap", physics.currentDistance >= distBefore)
+    }
+
+    @Test
+    fun switchingAcrossAllLocationsProducesGlitchFreeState() {
+        val physics = VehiclePhysics(config(CircuitLocation.POLY_CIRCUIT, GameMode.CIRCUIT_SPRINT, seed = 101L))
+        for (location in CircuitLocation.entries) {
+            for (mode in GameMode.entries) {
+                physics.configure(config(location, mode, CarPreset.PHANTOM_GT, seed = 101L + location.ordinal))
+                assertEquals(location, physics.track.location)
+                assertEquals(mode.trafficCount, physics.trafficManager.cars.size)
+                assertEquals(mode.rivalCount, physics.trafficManager.rivals.size)
+                assertTrue("Player Y must be finite on $location", physics.y.isFinite())
+                assertTrue("Player X/Z must be finite on $location", physics.x.isFinite() && physics.z.isFinite())
+                repeat(45) { physics.step(1f / 60f, drive(physics)) }
+                assertTrue("Distance must advance on $location/$mode", physics.currentDistance > 14f)
+                assertTrue("Lateral offset must stay on track for $location/$mode", abs(physics.lateralOffsetNormalized) <= 1.001f)
+                val tel = physics.toTelemetry(null, false)
+                assertEquals(location, tel.location)
+                assertEquals(mode, tel.gameMode)
+                assertTrue("All traffic must stay finite on $location", physics.trafficManager.cars.all { it.x.isFinite() && it.y.isFinite() && it.z.isFinite() })
+                assertTrue("All rivals must stay finite on $location", physics.trafficManager.rivals.all { it.x.isFinite() && it.y.isFinite() && it.z.isFinite() })
+                assertTrue("All coins must stay within road width on $location", physics.coins.all { abs(it.lateralOffset) <= location.roadHalfWidth })
+            }
+        }
     }
 }

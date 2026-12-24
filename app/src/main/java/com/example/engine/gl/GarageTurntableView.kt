@@ -1,6 +1,7 @@
 package com.example.engine.gl
 
 import android.content.Context
+import android.content.res.AssetManager
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
@@ -18,7 +19,9 @@ import kotlin.math.sin
  * Mirrors every paint, rim, and exhaust/stack upgrade in real time, and emits flickering orange
  * flames above the dual vertical hood stacks on Wildking / Stacks builds (Template 3).
  */
-class GarageTurntableRenderer : GLSurfaceView.Renderer {
+class GarageTurntableRenderer(
+    private val assetManager: AssetManager? = null,
+) : GLSurfaceView.Renderer {
 
     @Volatile private var targetPreset: CarPreset = CarPreset.PHANTOM_GT
     @Volatile private var targetCustom: CarCustomization = CarCustomization()
@@ -32,6 +35,7 @@ class GarageTurntableRenderer : GLSurfaceView.Renderer {
     private var floorMesh: Mesh? = null
     private var chassisMesh: Mesh? = null
     private var wheelMesh: Mesh? = null
+    private var glbCar: GlbCarModel? = null
     private var taillightMesh: Mesh? = null
     private val flameBatch = VertexBatch(600)
     private var flameMesh: DynamicMesh? = null
@@ -73,6 +77,8 @@ class GarageTurntableRenderer : GLSurfaceView.Renderer {
         flameMesh = null
         chassisMesh = null
         wheelMesh = null
+        glbCar = null
+        glbCar = assetManager?.let { GlbModelLoader.loadCarModel(it) }
         floorMesh = MeshBuilder.buildGarageFloorMesh()
         taillightMesh = MeshBuilder.buildTaillightMesh()
         flameMesh = DynamicMesh(600)
@@ -132,19 +138,44 @@ class GarageTurntableRenderer : GLSurfaceView.Renderer {
         // Rotating vehicle chassis
         Matrix.setIdentityM(modelMatrix, 0)
         Matrix.rotateM(modelMatrix, 0, totalYawDeg, 0f, 1f, 0f)
-        chassisMesh?.let { drawMesh(it, modelMatrix, emissive = 0.06f, specular = 1.25f) }
-        taillightMesh?.let {
-            drawMesh(it, modelMatrix, emissive = 0.85f, specular = 0.5f, tintR = 1.25f, tintG = 0.6f, tintB = 0.6f)
+        val loadedCar = glbCar
+        if (loadedCar != null) {
+            val paintRgb = activeCustom.resolvedPaintRgb(activePreset)
+            val rimRgb = activeCustom.resolvedRimRgb(activePreset)
+            loadedCar.drawBodyAndLights(
+                shader = shader,
+                vpMatrix = vpMatrix,
+                carModelMatrix = modelMatrix,
+                paintRgb = paintRgb,
+                brakeActive = false,
+                bodySpecular = 1.45f,
+            )
+            loadedCar.drawWheels(
+                shader = shader,
+                vpMatrix = vpMatrix,
+                carX = 0f,
+                carY = 0f,
+                carZ = 0f,
+                carYawDeg = totalYawDeg,
+                frontSteerDeg = 0f,
+                wheelSpinDeg = 0f,
+                rimRgb = rimRgb,
+            )
+        } else {
+            chassisMesh?.let { drawMesh(it, modelMatrix, emissive = 0.06f, specular = 1.25f) }
+            taillightMesh?.let {
+                drawMesh(it, modelMatrix, emissive = 0.85f, specular = 0.5f, tintR = 1.25f, tintG = 0.6f, tintB = 0.6f)
+            }
+
+            // Wheels positioned to match each chassis silhouette
+            drawWheel(-1.02f, 0.36f, -1.32f, totalYawDeg)
+            drawWheel(1.02f, 0.36f, -1.32f, totalYawDeg)
+            drawWheel(-1.04f, 0.36f, 1.32f, totalYawDeg)
+            drawWheel(1.04f, 0.36f, 1.32f, totalYawDeg)
         }
 
-        // Wheels positioned to match each chassis silhouette
-        drawWheel(-1.02f, 0.36f, -1.32f, totalYawDeg)
-        drawWheel(1.02f, 0.36f, -1.32f, totalYawDeg)
-        drawWheel(-1.04f, 0.36f, 1.32f, totalYawDeg)
-        drawWheel(1.04f, 0.36f, 1.32f, totalYawDeg)
-
-        // Live animated flames rising from dual vertical hood stacks (Template 3 "WILDKING" look!)
-        if (activeCustom.resolvedExhaust(activePreset) == ExhaustStyle.DUAL_STACKS) {
+        // Live animated flames rising from dual vertical hood stacks (procedural Wildking chassis only)
+        if (loadedCar == null && activeCustom.resolvedExhaust(activePreset) == ExhaustStyle.DUAL_STACKS) {
             drawStackFlames(totalYawDeg)
         }
     }

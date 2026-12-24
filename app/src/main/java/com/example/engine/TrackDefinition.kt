@@ -1,6 +1,7 @@
 package com.example.engine
 
 import kotlin.math.PI
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -231,17 +232,41 @@ class TrackDefinition(
         /** Number of 2.5m samples per streamed mesh chunk (160m of road). */
         const val CHUNK_SAMPLES = 64
 
+        /** Loaded from poly_race_track.glb extras so physics tracks the real 3D circuit geometry. */
+        @Volatile
+        var customPolyCenterline: Pair<List<FloatArray>, Float>? = null
+
         fun forLocation(
             location: CircuitLocation,
             seed: Long = System.nanoTime(),
         ): TrackDefinition {
+            if (location == CircuitLocation.POLY_CIRCUIT) {
+                val poly = customPolyCenterline
+                if (poly != null && poly.first.size >= 4) {
+                    return fromClosedWaypoints(
+                        location = location,
+                        seed = seed,
+                        waypoints = poly.first,
+                        roadHalfWidth = poly.second,
+                        laps = 2,
+                        segmentLength = 4.0f,
+                    )
+                }
+            }
             val segmentLength = 2.5f
             val finishDistance = location.finishDistanceMeters
             val totalBuilt = finishDistance + 95f
             val count = (totalBuilt / segmentLength).toInt() + 1
             val halfWidth = location.roadHalfWidth
 
-            val rng = Random(seed xor location.ordinal.toLong().shl(20))
+            val seedSalt = when (location) {
+                CircuitLocation.LAGOS_COASTAL -> 0L
+                CircuitLocation.TOKYO_WANGAN -> 1L
+                CircuitLocation.MONACO_RIVIERA -> 2L
+                CircuitLocation.DUBAI_STRIP -> 3L
+                CircuitLocation.POLY_CIRCUIT -> 4L
+            }
+            val rng = Random(seed xor seedSalt.shl(20))
             val curves = generateRandomCurvePulses(location, finishDistance, rng)
             val hills = generateRandomElevationHills(location, finishDistance, rng)
 
@@ -310,6 +335,7 @@ class TrackDefinition(
             var cursor = 95f + rng.nextFloat() * 45f
             var sign = if (rng.nextBoolean()) 1f else -1f
             val baseSharpness = when (location) {
+                CircuitLocation.POLY_CIRCUIT -> 0.0110f
                 CircuitLocation.MONACO_RIVIERA -> 0.0145f
                 CircuitLocation.TOKYO_WANGAN -> 0.0125f
                 CircuitLocation.LAGOS_COASTAL -> 0.0105f
@@ -344,6 +370,7 @@ class TrackDefinition(
         ): List<ElevationHill> {
             val hills = ArrayList<ElevationHill>(10)
             val maxRise = when (location) {
+                CircuitLocation.POLY_CIRCUIT -> 4.5f
                 CircuitLocation.LAGOS_COASTAL -> 5.8f
                 CircuitLocation.TOKYO_WANGAN -> 5.0f
                 CircuitLocation.MONACO_RIVIERA -> 6.5f
@@ -384,6 +411,103 @@ class TrackDefinition(
                 h += hill.height * smoothPulse(s, hill.start, hill.end)
             }
             return h
+        }
+
+        fun fromClosedWaypoints(
+            location: CircuitLocation,
+            seed: Long,
+            waypoints: List<FloatArray>,
+            roadHalfWidth: Float,
+            laps: Int = 2,
+            segmentLength: Float = 4.0f,
+        ): TrackDefinition {
+            val n = waypoints.size
+            val cumDist = FloatArray(n + 1)
+            for (i in 0 until n) {
+                val a = waypoints[i]
+                val b = waypoints[(i + 1) % n]
+                val dx = b[0] - a[0]
+                val dy = b[1] - a[1]
+                val dz = b[2] - a[2]
+                cumDist[i + 1] = cumDist[i] + sqrt(dx * dx + dy * dy + dz * dz)
+            }
+            val lapLength = cumDist[n].coerceAtLeast(10f)
+            val finishDistance = lapLength * laps
+            val totalBuilt = finishDistance + 100f
+            val count = (totalBuilt / segmentLength).toInt() + 1
+
+            fun pointAt(dist: Float): FloatArray {
+                var d = dist % lapLength
+                if (d < 0f) d += lapLength
+                var idx = 0
+                while (idx < n - 1 && cumDist[idx + 1] < d) idx++
+                val segLen = (cumDist[idx + 1] - cumDist[idx]).coerceAtLeast(0.0001f)
+                val t = ((d - cumDist[idx]) / segLen).coerceIn(0f, 1f)
+                val a = waypoints[idx]
+                val b = waypoints[(idx + 1) % n]
+                return floatArrayOf(
+                    a[0] + (b[0] - a[0]) * t,
+                    a[1] + (b[1] - a[1]) * t,
+                    a[2] + (b[2] - a[2]) * t,
+                )
+            }
+
+            val rawPts = Array(count) { i -> pointAt(i * segmentLength) }
+            val samples = ArrayList<TrackSample>(count)
+            var prevHeading = 0f
+            var hasHeading = false
+
+            for (i in 0 until count) {
+                val p = rawPts[i]
+                val prev = rawPts[(i - 1).coerceAtLeast(0)]
+                val next = rawPts[(i + 1).coerceAtMost(count - 1)]
+                val dx = next[0] - prev[0]
+                val dy = next[1] - prev[1]
+                val dz = next[2] - prev[2]
+                val len3 = sqrt(dx * dx + dy * dy + dz * dz).coerceAtLeast(0.0001f)
+                val ntx = dx / len3
+                val nty = dy / len3
+                val ntz = dz / len3
+
+                var heading = atan2(dx, -dz)
+                if (hasHeading) {
+                    var delta = heading - prevHeading
+                    while (delta > PI.toFloat()) delta -= (2f * PI.toFloat())
+                    while (delta < -PI.toFloat()) delta += (2f * PI.toFloat())
+                    heading = prevHeading + delta
+                }
+                prevHeading = heading
+                hasHeading = true
+
+                val hLen = sqrt(dx * dx + dz * dz).coerceAtLeast(0.0001f)
+                val rx = -dz / hLen
+                val rz = dx / hLen
+
+                samples.add(
+                    TrackSample(
+                        index = i,
+                        distance = i * segmentLength,
+                        x = p[0],
+                        y = p[1],
+                        z = p[2],
+                        tangentX = ntx,
+                        tangentY = nty,
+                        tangentZ = ntz,
+                        rightX = rx,
+                        rightZ = rz,
+                        headingRad = heading,
+                        roadHalfWidth = roadHalfWidth,
+                    ),
+                )
+            }
+
+            return TrackDefinition(
+                location = location,
+                seed = seed,
+                samples = samples,
+                segmentLength = segmentLength,
+                finishDistance = finishDistance,
+            )
         }
     }
 }

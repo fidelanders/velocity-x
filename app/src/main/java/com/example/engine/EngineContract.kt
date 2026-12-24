@@ -36,7 +36,7 @@ data class ControlInput(
 }
 
 data class RaceSessionConfig(
-    val location: CircuitLocation = CircuitLocation.LAGOS_COASTAL,
+    val location: CircuitLocation = CircuitLocation.POLY_CIRCUIT,
     val gameMode: GameMode = GameMode.CIRCUIT_SPRINT,
     val carPreset: CarPreset = CarPreset.PHANTOM_GT,
     val trackSeed: Long = System.nanoTime(),
@@ -61,7 +61,7 @@ enum class CameraMode(val label: String) {
 
 data class RaceTelemetry(
     val status: RaceStatus = RaceStatus.READY,
-    val location: CircuitLocation = CircuitLocation.LAGOS_COASTAL,
+    val location: CircuitLocation = CircuitLocation.POLY_CIRCUIT,
     val gameMode: GameMode = GameMode.CIRCUIT_SPRINT,
     val carPreset: CarPreset = CarPreset.PHANTOM_GT,
     val trackSeed: Long = 0L,

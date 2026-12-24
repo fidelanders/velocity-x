@@ -33,6 +33,21 @@ class Atmosphere(
         }
 
         fun forLocation(location: CircuitLocation): Atmosphere = when (location) {
+            // Crisp daylight Grand Prix circuit lighting for poly_race_track.glb
+            CircuitLocation.POLY_CIRCUIT -> Atmosphere(
+                skyTop = floatArrayOf(0.20f, 0.54f, 0.92f),
+                skyHorizon = floatArrayOf(0.84f, 0.91f, 0.98f),
+                fog = floatArrayOf(0.78f, 0.87f, 0.96f),
+                fogNear = 190f,
+                fogFar = 640f,
+                sunDirection = floatArrayOf(0.55f, 0.72f, -0.42f),
+                sunColor = floatArrayOf(1.00f, 0.97f, 0.88f),
+                ambientSky = floatArrayOf(0.62f, 0.68f, 0.78f),
+                ambientGround = floatArrayOf(0.32f, 0.34f, 0.30f),
+                glowStrength = 0.65f,
+                headlightStrength = 0.0f,
+                exposure = 1.08f,
+            )
             // Bright sunlit tropical coastal highway (Template B)
             CircuitLocation.LAGOS_COASTAL -> Atmosphere(
                 skyTop = floatArrayOf(0.24f, 0.56f, 0.88f),

@@ -1,5 +1,6 @@
 package com.example.engine.gl
 
+import android.content.res.AssetManager
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
@@ -34,6 +35,7 @@ import kotlin.random.Random
 class ShadowCircuitRenderer(
     private val onRaceFinished: (location: CircuitLocation, elapsedMs: Long, coinsEarned: Int, score: Int) -> Unit,
     private val onAudioTick: (telemetry: RaceTelemetry, steerMagnitude: Float) -> Unit = { _, _ -> },
+    private val assetManager: AssetManager? = null,
 ) : GLSurfaceView.Renderer, GameEngineBridge {
 
     private val physics = VehiclePhysics()
@@ -66,7 +68,7 @@ class ShadowCircuitRenderer(
     private var glInitialized: Boolean = false
 
     private lateinit var shader: ShaderProgram
-    private var atmosphere: Atmosphere = Atmosphere.forLocation(CircuitLocation.LAGOS_COASTAL)
+    private var atmosphere: Atmosphere = Atmosphere.forLocation(CircuitLocation.POLY_CIRCUIT)
 
     // Static scene
     private var skyDomeMesh: Mesh? = null
@@ -76,6 +78,9 @@ class ShadowCircuitRenderer(
     private var rivalMeshes: Array<Mesh?> = arrayOfNulls(0)
     private var playerChassisMesh: Mesh? = null
     private var playerWheelMesh: Mesh? = null
+    private var playerGlbCar: GlbCarModel? = null
+    private var polyTrackModel: GlbTrackModel? = null
+    private var trafficPack: GlbTrafficPack? = null
     private var taillightMesh: Mesh? = null
     private var trafficCarMesh: Mesh? = null
     private var trafficTaillightMesh: Mesh? = null
@@ -169,6 +174,16 @@ class ShadowCircuitRenderer(
         isNewRecordForRun = true
     }
 
+    init {
+        if (assetManager != null && TrackDefinition.customPolyCenterline == null) {
+            TrackDefinition.customPolyCenterline = GlbModelLoader.loadTrackCenterline(assetManager)
+            if (physics.sessionConfig.location == CircuitLocation.POLY_CIRCUIT) {
+                physics.configure(physics.sessionConfig)
+                _telemetry.value = physics.toTelemetry(bestTimeMs = bestTimeMs, isNewRecord = false)
+            }
+        }
+    }
+
     override fun configureSession(config: RaceSessionConfig) {
         pendingSessionConfig = config
         isNewRecordForRun = false
@@ -176,6 +191,22 @@ class ShadowCircuitRenderer(
         if (!glInitialized) {
             physics.configure(config)
             _telemetry.value = physics.toTelemetry(bestTimeMs = bestTimeMs, isNewRecord = false)
+                .copy(cameraMode = activeCameraMode)
+        } else {
+            // Immediately reflect the new target location on HUD/loading state without mutating GL-thread physics
+            _telemetry.value = _telemetry.value.copy(
+                status = RaceStatus.READY,
+                location = config.location,
+                gameMode = config.gameMode,
+                carPreset = config.carPreset,
+                totalDistanceMeters = config.location.finishDistanceMeters,
+                distanceMeters = 0f,
+                progressNormalized = 0f,
+                speedKmh = 0,
+                elapsedMs = 0L,
+                isNewRecord = false,
+                cameraMode = activeCameraMode,
+            )
         }
     }
 
@@ -227,6 +258,14 @@ class ShadowCircuitRenderer(
         shader = ShaderProgram()
         // A newly created EGL context must not delete buffer IDs created in a previous context.
         clearStaticMeshRefs()
+        if (assetManager != null) {
+            if (TrackDefinition.customPolyCenterline == null) {
+                TrackDefinition.customPolyCenterline = GlbModelLoader.loadTrackCenterline(assetManager)
+            }
+            playerGlbCar = GlbModelLoader.loadCarModel(assetManager)
+            polyTrackModel = GlbModelLoader.loadTrackModel(assetManager)
+            trafficPack = GlbModelLoader.loadTrafficPack(assetManager)
+        }
         trafficCarMesh = MeshBuilder.buildTrafficCarMesh()
         trafficTaillightMesh = MeshBuilder.buildTrafficTaillightMesh()
         taillightMesh = MeshBuilder.buildTaillightMesh()
@@ -253,6 +292,9 @@ class ShadowCircuitRenderer(
     }
 
     private fun clearStaticMeshRefs() {
+        playerGlbCar = null
+        polyTrackModel = null
+        trafficPack = null
         trafficCarMesh = null
         trafficTaillightMesh = null
         taillightMesh = null
@@ -294,17 +336,19 @@ class ShadowCircuitRenderer(
         atmosphere = Atmosphere.forLocation(track.location)
         GLES20.glClearColor(atmosphere.fog[0], atmosphere.fog[1], atmosphere.fog[2], 1.0f)
         skyDomeMesh = MeshBuilder.buildSkyDomeMesh(atmosphere)
-        groundMesh = MeshBuilder.buildGroundGridMesh(theme)
-
-        // The road is streamed in 160m chunks so only what is near the camera is drawn.
-        val chunks = track.chunkCount
-        trackChunks = arrayOfNulls(chunks)
-        sceneryChunks = arrayOfNulls(chunks)
-        for (c in 0 until chunks) {
-            val from = c * TrackDefinition.CHUNK_SAMPLES
-            val to = min(from + TrackDefinition.CHUNK_SAMPLES, track.samples.lastIndex)
-            trackChunks[c] = MeshBuilder.buildTrackSurfaceMesh(track, from, to)
-            sceneryChunks[c] = MeshBuilder.buildLocationSceneryMesh(track, from, to)
+        val useGlbTrack = track.location == CircuitLocation.POLY_CIRCUIT && polyTrackModel != null
+        if (!useGlbTrack) {
+            groundMesh = MeshBuilder.buildGroundGridMesh(theme)
+            // The road is streamed in 160m chunks so only what is near the camera is drawn.
+            val chunks = track.chunkCount
+            trackChunks = arrayOfNulls(chunks)
+            sceneryChunks = arrayOfNulls(chunks)
+            for (c in 0 until chunks) {
+                val from = c * TrackDefinition.CHUNK_SAMPLES
+                val to = min(from + TrackDefinition.CHUNK_SAMPLES, track.samples.lastIndex)
+                trackChunks[c] = MeshBuilder.buildTrackSurfaceMesh(track, from, to)
+                sceneryChunks[c] = MeshBuilder.buildLocationSceneryMesh(track, from, to)
+            }
         }
 
         val presets = CarPreset.entries
@@ -366,9 +410,16 @@ class ShadowCircuitRenderer(
         pendingSessionConfig?.let { newConfig ->
             pendingSessionConfig = null
             pendingCarSwap = null
+            if (newConfig.location == CircuitLocation.POLY_CIRCUIT &&
+                TrackDefinition.customPolyCenterline == null &&
+                assetManager != null
+            ) {
+                TrackDefinition.customPolyCenterline = GlbModelLoader.loadTrackCenterline(assetManager)
+            }
             physics.configure(newConfig)
             rebuildLocationAndCarMeshes()
             physicsAccumulatorSec = 0f
+            lastFrameNs = nowNs
             resetEffects()
             resetCameraToCar()
             finishNotifiedForRun = false
@@ -430,6 +481,8 @@ class ShadowCircuitRenderer(
         // Emit HUD telemetry on meaningful events or at ~30Hz to keep Compose off every GL frame
         val prevTelemetry = _telemetry.value
         val stateChanged = prevTelemetry.status != latestTelemetry.status ||
+            prevTelemetry.location != latestTelemetry.location ||
+            prevTelemetry.gameMode != latestTelemetry.gameMode ||
             prevTelemetry.wallHits != latestTelemetry.wallHits ||
             prevTelemetry.carHits != latestTelemetry.carHits ||
             prevTelemetry.nearMisses != latestTelemetry.nearMisses ||
@@ -875,23 +928,29 @@ class ShadowCircuitRenderer(
         GLES20.glDepthMask(true)
         GLES20.glEnable(GLES20.GL_CULL_FACE)
 
-        // Ground follows the camera, snapped to the grid spacing so the lines never swim
-        val gs = MeshBuilder.GROUND_GRID_SPACING
-        val gx = Math.floor((eyeX / gs).toDouble()).toFloat() * gs
-        val gz = Math.floor((eyeZ / gs).toDouble()).toFloat() * gs
-        Matrix.setIdentityM(modelMatrix, 0)
-        Matrix.translateM(modelMatrix, 0, gx, 0f, gz)
-        groundMesh?.let { drawMesh(it, modelMatrix, emissive = 0.04f, specularStrength = 0.10f) }
+        val glbTrack = if (physics.track.location == CircuitLocation.POLY_CIRCUIT) polyTrackModel else null
+        if (glbTrack != null) {
+            // Render the uploaded poly_race_track.glb circuit & full island environment
+            glbTrack.draw(shader, vpMatrix, identityMatrix)
+        } else {
+            // Ground follows the camera, snapped to the grid spacing so the lines never swim
+            val gs = MeshBuilder.GROUND_GRID_SPACING
+            val gx = Math.floor((eyeX / gs).toDouble()).toFloat() * gs
+            val gz = Math.floor((eyeZ / gs).toDouble()).toFloat() * gs
+            Matrix.setIdentityM(modelMatrix, 0)
+            Matrix.translateM(modelMatrix, 0, gx, 0f, gz)
+            groundMesh?.let { drawMesh(it, modelMatrix, emissive = 0.04f, specularStrength = 0.10f) }
 
-        // Road + scenery chunks near the player
-        val pIdx = physics.trackSampleIndex
-        val chunkSize = TrackDefinition.CHUNK_SAMPLES
-        for (c in trackChunks.indices) {
-            val start = c * chunkSize
-            val end = start + chunkSize
-            if (end < pIdx - 40 || start > pIdx + 270) continue
-            trackChunks[c]?.let { drawMesh(it, identityMatrix, emissive = 0.03f, specularStrength = 0.25f) }
-            sceneryChunks[c]?.let { drawMesh(it, identityMatrix, emissive = 0.06f, specularStrength = 0.40f) }
+            // Road + scenery chunks near the player
+            val pIdx = physics.trackSampleIndex
+            val chunkSize = TrackDefinition.CHUNK_SAMPLES
+            for (c in trackChunks.indices) {
+                val start = c * chunkSize
+                val end = start + chunkSize
+                if (end < pIdx - 40 || start > pIdx + 270) continue
+                trackChunks[c]?.let { drawMesh(it, identityMatrix, emissive = 0.03f, specularStrength = 0.25f) }
+                sceneryChunks[c]?.let { drawMesh(it, identityMatrix, emissive = 0.06f, specularStrength = 0.40f) }
+            }
         }
 
         // Ambient traffic (culled to the visible highway window)
@@ -944,6 +1003,36 @@ class ShadowCircuitRenderer(
         Matrix.rotateM(modelMatrix, 0, pitchDeg, 1f, 0f, 0f)
         Matrix.rotateM(modelMatrix, 0, rollDeg, 0f, 0f, 1f)
 
+        val wheelSteerDeg = -Math.toDegrees(renderSteerVis.toDouble()).toFloat()
+        val wheelSpinDeg = -Math.toDegrees(physics.wheelSpinRad.toDouble()).toFloat()
+
+        val glbCar = playerGlbCar
+        if (glbCar != null) {
+            val preset = physics.sessionConfig.carPreset
+            val custom = physics.sessionConfig.customization
+            val paintRgb = custom.resolvedPaintRgb(preset)
+            val rimRgb = custom.resolvedRimRgb(preset)
+            glbCar.drawBodyAndLights(
+                shader = shader,
+                vpMatrix = vpMatrix,
+                carModelMatrix = modelMatrix,
+                paintRgb = paintRgb,
+                brakeActive = physics.isBraking,
+            )
+            glbCar.drawWheels(
+                shader = shader,
+                vpMatrix = vpMatrix,
+                carX = renderX,
+                carY = renderY,
+                carZ = renderZ,
+                carYawDeg = yawDeg,
+                frontSteerDeg = wheelSteerDeg,
+                wheelSpinDeg = wheelSpinDeg,
+                rimRgb = rimRgb,
+            )
+            return
+        }
+
         val bodyMesh = playerChassisMesh ?: rivalMeshes.getOrNull(physics.sessionConfig.carPreset.ordinal)
         bodyMesh?.let { drawMesh(it, modelMatrix, emissive = 0.05f, specularStrength = 1.35f) }
 
@@ -960,8 +1049,6 @@ class ShadowCircuitRenderer(
             )
         }
 
-        val wheelSteerDeg = -Math.toDegrees(renderSteerVis.toDouble()).toFloat()
-        val wheelSpinDeg = -Math.toDegrees(physics.wheelSpinRad.toDouble()).toFloat()
         val pWheel = playerWheelMesh ?: wheelMesh
         drawWheel(renderX, renderY, renderZ, -1.04f, 0.36f, -1.32f, yawDeg, wheelSteerDeg, wheelSpinDeg, pWheel)
         drawWheel(renderX, renderY, renderZ, 1.04f, 0.36f, -1.32f, yawDeg, wheelSteerDeg, wheelSpinDeg, pWheel)
@@ -972,6 +1059,40 @@ class ShadowCircuitRenderer(
     private fun drawRivalCar(car: TrafficCar) {
         val yawDeg = -Math.toDegrees(car.yawRad.toDouble()).toFloat()
         val spinDeg = -Math.toDegrees(car.wheelSpinRad.toDouble()).toFloat()
+        val braking = car.brakeLightOn || car.crashed
+        val hazardBlink = car.crashed && ((animPhase * 6f).toInt() % 2 == 0)
+
+        val pack = trafficPack
+        if (pack != null) {
+            // Sporty distinct lineup from the 10-car pack:
+            // sport(7), coupe(1), hatchback(2), sedan(6), wagon(9), suv(8), compact(0), offroad(4), minivan(3), pickup(5)
+            val slot = ((car.presetIndex % 10) + 10) % 10
+            val variantIdx = when (slot) {
+                0 -> 7
+                1 -> 1
+                2 -> 2
+                3 -> 6
+                4 -> 9
+                5 -> 8
+                6 -> 0
+                7 -> 4
+                8 -> 3
+                else -> 5
+            }
+            pack.drawCarVariant(
+                shader = shader,
+                vpMatrix = vpMatrix,
+                variantIndex = variantIdx,
+                carX = car.x,
+                carY = car.y,
+                carZ = car.z,
+                yawDeg = yawDeg,
+                wheelSpinDeg = spinDeg,
+                braking = braking,
+                hazardBlink = hazardBlink,
+            )
+            return
+        }
 
         Matrix.setIdentityM(modelMatrix, 0)
         Matrix.translateM(modelMatrix, 0, car.x, car.y, car.z)
@@ -979,7 +1100,6 @@ class ShadowCircuitRenderer(
 
         val body = rivalMeshes.getOrNull(car.presetIndex)
         body?.let { drawMesh(it, modelMatrix, emissive = 0.04f, specularStrength = 1.1f) }
-        val braking = car.brakeLightOn || car.crashed
         taillightMesh?.let {
             drawMesh(
                 it, modelMatrix,
@@ -999,6 +1119,24 @@ class ShadowCircuitRenderer(
     private fun drawTrafficCar(car: TrafficCar) {
         val yawDeg = -Math.toDegrees(car.yawRad.toDouble()).toFloat()
         val spinDeg = -Math.toDegrees(car.wheelSpinRad.toDouble()).toFloat()
+        val hazardBlink = car.crashed && ((animPhase * 6f).toInt() % 2 == 0)
+
+        val pack = trafficPack
+        if (pack != null) {
+            pack.drawCar(
+                shader = shader,
+                vpMatrix = vpMatrix,
+                carId = car.id,
+                carX = car.x,
+                carY = car.y,
+                carZ = car.z,
+                yawDeg = yawDeg,
+                wheelSpinDeg = spinDeg,
+                braking = car.brakeLightOn || car.crashed,
+                hazardBlink = hazardBlink,
+            )
+            return
+        }
 
         Matrix.setIdentityM(modelMatrix, 0)
         Matrix.translateM(modelMatrix, 0, car.x, car.y, car.z)
@@ -1013,7 +1151,6 @@ class ShadowCircuitRenderer(
             )
         }
 
-        val hazardBlink = car.crashed && ((animPhase * 6f).toInt() % 2 == 0)
         trafficTaillightMesh?.let {
             drawMesh(
                 it, modelMatrix,

@@ -29,7 +29,7 @@ class RacePreferencesRepository(private val context: Context) {
     private val autoGasKey = booleanPreferencesKey("auto_gas_enabled")
     private val tiltSensitivityKey = floatPreferencesKey("tilt_sensitivity")
     private val soundMutedKey = booleanPreferencesKey("sound_muted")
-    private val selectedLocationKey = stringPreferencesKey("selected_location_id")
+    private val selectedLocationKey = stringPreferencesKey("selected_location_v2_id")
     private val selectedCarKey = stringPreferencesKey("selected_car_id")
     private val selectedModeKey = stringPreferencesKey("selected_mode_name")
     private val coinsBalanceKey = intPreferencesKey("garage_coins_balance")
@@ -106,7 +106,7 @@ class RacePreferencesRepository(private val context: Context) {
 
     val selectedLocationFlow: Flow<CircuitLocation> = context.raceDataStore.data.map { prefs ->
         val id = prefs[selectedLocationKey]
-        CircuitLocation.entries.firstOrNull { it.id == id } ?: CircuitLocation.LAGOS_COASTAL
+        CircuitLocation.entries.firstOrNull { it.id == id } ?: CircuitLocation.POLY_CIRCUIT
     }
 
     val selectedCarFlow: Flow<CarPreset> = context.raceDataStore.data.map { prefs ->

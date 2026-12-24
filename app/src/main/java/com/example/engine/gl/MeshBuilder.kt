@@ -251,41 +251,54 @@ class MeshBuilder(initialFloats: Int = 16384) {
                     SceneryStyle.LAGOS_COASTAL -> {
                         val shore = theme.shoreColor!!
                         val ocean = theme.waterColor!!
-                        // Lush green tropical hillside bank on left, sparkling turquoise ocean on right (Template B!)
-                        addFlatRibbon(mb, a, b, -hw - 26f, -hw - 0.30f, -0.08f, 0.19f, 0.46f, 0.18f)
-                        addStripQuad(mb, a, b, -hw - 42f, -hw - 16f, 5.5f, 0.05f, 0.24f, 0.42f, 0.16f)
+                        // Keep ribbons safely inside the tightest curve radius so they never fold across the asphalt
+                        addFlatRibbon(mb, a, b, -hw - 22f, -hw - 0.30f, -0.08f, 0.19f, 0.46f, 0.18f)
+                        addStripQuad(mb, a, b, -hw - 36f, -hw - 16f, 4.8f, 0.05f, 0.24f, 0.42f, 0.16f)
                         // Rocky coastal shoulder & bright sandy beach strip
                         addFlatRibbon(mb, a, b, hw + 0.30f, hw + 5.5f, -0.65f, 0.44f, 0.39f, 0.31f)
-                        addFlatRibbon(mb, a, b, hw + 5.5f, hw + 15.0f, -1.60f, shore[0], shore[1], shore[2])
+                        addFlatRibbon(mb, a, b, hw + 5.5f, hw + 14.5f, -1.60f, shore[0], shore[1], shore[2])
                         if ((i / 2) % 3 != 0) {
-                            addFlatRibbon(mb, a, b, hw + 14.5f, hw + 19.2f, -1.52f, 0.94f, 0.98f, 1.0f)
+                            addFlatRibbon(mb, a, b, hw + 14.0f, hw + 18.2f, -1.50f, 0.94f, 0.98f, 1.0f)
                         }
-                        // Turquoise sparkling ocean expanse
-                        addFlatRibbon(mb, a, b, hw + 18.0f, hw + 240f, -1.75f, ocean[0], ocean[1], ocean[2])
+                        // Turquoise sparkling ocean band (stays clear of road on every turn)
+                        addFlatRibbon(mb, a, b, hw + 17.5f, hw + 52f, -1.78f, ocean[0], ocean[1], ocean[2])
                         if ((i / 3) % 5 == 0) {
-                            addFlatRibbon(mb, a, b, hw + 44f, hw + 62f, -1.68f, 0.20f, 0.68f, 0.86f)
+                            addFlatRibbon(mb, a, b, hw + 28f, hw + 40f, -1.66f, 0.20f, 0.68f, 0.86f)
                         }
                     }
                     SceneryStyle.MONACO_HARBOR -> {
                         val quay = theme.shoreColor!!
                         val med = theme.waterColor!!
-                        addFlatRibbon(mb, a, b, hw + 0.30f, hw + 9.0f, -0.15f, quay[0], quay[1], quay[2])
-                        addFlatRibbon(mb, a, b, hw + 9.0f, hw + 210f, -1.6f, med[0], med[1], med[2])
-                        addFlatRibbon(mb, a, b, -hw - 26f, -hw - 0.30f, 0.20f, 0.36f, 0.44f, 0.30f)
+                        addFlatRibbon(mb, a, b, hw + 0.30f, hw + 9.0f, -0.18f, quay[0], quay[1], quay[2])
+                        addFlatRibbon(mb, a, b, hw + 9.0f, hw + 44.0f, -1.65f, med[0], med[1], med[2])
+                        addFlatRibbon(mb, a, b, -hw - 26f, -hw - 0.30f, 0.18f, 0.36f, 0.44f, 0.30f)
                     }
                     SceneryStyle.TOKYO_BAY -> {
-                        // Urban paved boulevard sidewalks on both sides (Template A!)
-                        addFlatRibbon(mb, a, b, -hw - 9.0f, -hw - 0.30f, 0.14f, 0.64f, 0.62f, 0.58f)
-                        addFlatRibbon(mb, a, b, hw + 0.30f, hw + 9.0f, 0.14f, 0.64f, 0.62f, 0.58f)
-                        addFlatRibbon(mb, a, b, hw + 9.0f, hw + 180f, -0.2f, 0.52f, 0.54f, 0.56f)
-                        addFlatRibbon(mb, a, b, -hw - 180f, -hw - 9.0f, -0.2f, 0.52f, 0.54f, 0.56f)
+                        // Urban paved boulevard sidewalks on both sides (clamped inside curve radius)
+                        addFlatRibbon(mb, a, b, -hw - 9.0f, -hw - 0.30f, 0.12f, 0.64f, 0.62f, 0.58f)
+                        addFlatRibbon(mb, a, b, hw + 0.30f, hw + 9.0f, 0.12f, 0.64f, 0.62f, 0.58f)
+                        addFlatRibbon(mb, a, b, hw + 9.0f, hw + 42.0f, -0.22f, 0.52f, 0.54f, 0.56f)
+                        addFlatRibbon(mb, a, b, -hw - 42.0f, -hw - 9.0f, -0.22f, 0.52f, 0.54f, 0.56f)
+                        // Concrete bridge piers supporting the elevated Wangan skyway
+                        if (i > 0 && i % 16 == 0) {
+                            val pxL = a.x - a.rightX * (hw * 0.62f)
+                            val pzL = a.z - a.rightZ * (hw * 0.62f)
+                            val pxR = a.x + a.rightX * (hw * 0.62f)
+                            val pzR = a.z + a.rightZ * (hw * 0.62f)
+                            val pierTop = a.y - 0.90f
+                            val pierBottom = -2.6f
+                            val pierHalfH = ((pierTop - pierBottom) * 0.5f).coerceAtLeast(0.5f)
+                            val pierMidY = pierBottom + pierHalfH
+                            mb.addBox(pxL, pierMidY, pzL, 0.85f, pierHalfH, 0.85f, 0.62f, 0.65f, 0.70f)
+                            mb.addBox(pxR, pierMidY, pzR, 0.85f, pierHalfH, 0.85f, 0.62f, 0.65f, 0.70f)
+                        }
                     }
                     SceneryStyle.DUBAI_BOULEVARD -> {
-                        // Urban sunlit sidewalk curbs + golden desert sand beyond
-                        addFlatRibbon(mb, a, b, -hw - 7.5f, -hw - 0.30f, 0.14f, 0.72f, 0.68f, 0.60f)
-                        addFlatRibbon(mb, a, b, hw + 0.30f, hw + 7.5f, 0.14f, 0.72f, 0.68f, 0.60f)
-                        addFlatRibbon(mb, a, b, -hw - 90f, -hw - 7.5f, -0.20f, 0.80f, 0.68f, 0.48f)
-                        addFlatRibbon(mb, a, b, hw + 7.5f, hw + 90f, -0.20f, 0.80f, 0.68f, 0.48f)
+                        // Urban sunlit sidewalk curbs + golden desert sand beyond (clamped inside curve radius)
+                        addFlatRibbon(mb, a, b, -hw - 7.5f, -hw - 0.30f, 0.12f, 0.72f, 0.68f, 0.60f)
+                        addFlatRibbon(mb, a, b, hw + 0.30f, hw + 7.5f, 0.12f, 0.72f, 0.68f, 0.60f)
+                        addFlatRibbon(mb, a, b, -hw - 48f, -hw - 7.5f, -0.22f, 0.80f, 0.68f, 0.48f)
+                        addFlatRibbon(mb, a, b, hw + 7.5f, hw + 48f, -0.22f, 0.80f, 0.68f, 0.48f)
                     }
                 }
             }
@@ -358,23 +371,25 @@ class MeshBuilder(initialFloats: Int = 16384) {
                                 addPalmTree(mb, beachPalmX, a.y - 1.5f, beachPalmZ, leanX = -a.rightX * 0.8f, leanZ = -a.rightZ * 0.8f)
                             }
                             if (i % 80 == 0) {
-                                val tx = a.x - a.rightX * (46f + ((i / 2) % 5) * 9f)
-                                val tz = a.z - a.rightZ * (46f + ((i / 2) % 5) * 9f)
+                                val tx = a.x - a.rightX * (44f + ((i / 2) % 4) * 7f)
+                                val tz = a.z - a.rightZ * (44f + ((i / 2) % 4) * 7f)
                                 val th = 26f + ((i / 2) % 4) * 12f
-                                addSkyscraper(mb, tx, -2f, tz, 5.2f, th, towerBase, towerWin, accentA)
+                                if (isClearOfRoad(samples, i, tx, tz, hw + 10f)) {
+                                    addSkyscraper(mb, tx, -2f, tz, 5.2f, th, towerBase, towerWin, accentA)
+                                }
                             }
                             if (i % 260 == 190) {
                                 addSuspensionBridgeTower(mb, a, hw, accentB, accentA)
                             }
                         }
                         SceneryStyle.TOKYO_BAY -> {
-                            // Urban palm trees & sidewalks + overhead traffic signal gantries (Template A!)
+                            // Urban palm trees & sidewalks + overhead traffic signal gantries
                             if (i % 20 == 0) {
                                 addPalmTree(mb, a.x - a.rightX * (hw + 5.2f), a.y + 0.1f, a.z - a.rightZ * (hw + 5.2f), leanX = 0f, leanZ = 0f)
                                 addPalmTree(mb, a.x + a.rightX * (hw + 5.2f), a.y + 0.1f, a.z + a.rightZ * (hw + 5.2f), leanX = 0f, leanZ = 0f)
                             }
                             if (i % 30 == 0) {
-                                addSkylinePair(mb, a, hw, i / 2, towerBase, towerWin, accentA, accentB)
+                                addSkylinePair(mb, samples, i, a, hw, i / 2, towerBase, towerWin, accentA, accentB)
                             }
                             if (i % 50 == 0) {
                                 addTrafficSignalGantry(mb, a, hw)
@@ -391,11 +406,15 @@ class MeshBuilder(initialFloats: Int = 16384) {
                                 val bx = a.x - a.rightX * (26f + ((i / 2) % 3) * 7f)
                                 val bz = a.z - a.rightZ * (26f + ((i / 2) % 3) * 7f)
                                 val bh = 14f + ((i / 2) % 4) * 5f
-                                addSkyscraper(mb, bx, -1f, bz, 6.0f, bh, towerBase, towerWin, accentA)
+                                if (isClearOfRoad(samples, i, bx, bz, hw + 9f)) {
+                                    addSkyscraper(mb, bx, -1f, bz, 6.0f, bh, towerBase, towerWin, accentA)
+                                }
 
-                                val yx = a.x + a.rightX * (hw + 22f + ((i / 2) % 3) * 9f)
-                                val yz = a.z + a.rightZ * (hw + 22f + ((i / 2) % 3) * 9f)
-                                addLuxuryYacht(mb, yx, -1.2f, yz)
+                                val yx = a.x + a.rightX * (hw + 22f + ((i / 2) % 3) * 7f)
+                                val yz = a.z + a.rightZ * (hw + 22f + ((i / 2) % 3) * 7f)
+                                if (isClearOfRoad(samples, i, yx, yz, hw + 10f)) {
+                                    addLuxuryYacht(mb, yx, -1.2f, yz)
+                                }
                             }
                         }
                         SceneryStyle.DUBAI_BOULEVARD -> {
@@ -404,7 +423,7 @@ class MeshBuilder(initialFloats: Int = 16384) {
                                 addPalmTree(mb, a.x + a.rightX * (hw + 4.8f), a.y + 0.1f, a.z + a.rightZ * (hw + 4.8f), leanX = 0f, leanZ = 0f)
                             }
                             if (i % 30 == 0) {
-                                addSkylinePair(mb, a, hw, i / 2, towerBase, towerWin, accentA, accentB, tallScale = 1.65f)
+                                addSkylinePair(mb, samples, i, a, hw, i / 2, towerBase, towerWin, accentA, accentB, tallScale = 1.65f)
                             }
                             if (i % 60 == 0) {
                                 addTrafficSignalGantry(mb, a, hw)
@@ -863,11 +882,13 @@ class MeshBuilder(initialFloats: Int = 16384) {
             val lz = s.z - s.rightZ * (hw + 0.8f)
             val rx = s.x + s.rightX * (hw + 0.8f)
             val rz = s.z + s.rightZ * (hw + 0.8f)
+            val ox = s.tangentX * 0.08f
+            val oz = s.tangentZ * 0.08f
             mb.addBox(lx, s.y + 3.6f, lz, 0.24f, 3.6f, 0.24f, 0.62f, 0.66f, 0.72f)
             mb.addBox(rx, s.y + 3.6f, rz, 0.24f, 3.6f, 0.24f, 0.62f, 0.66f, 0.72f)
-            mb.addQuad(lx, s.y + 6.3f, lz, rx, s.y + 6.3f, rz, rx, s.y + 7.2f, rz, lx, s.y + 7.2f, lz, 0.10f, 0.38f, 0.24f)
+            mb.addQuad(lx - ox, s.y + 6.3f, lz - oz, rx - ox, s.y + 6.3f, rz - oz, rx - ox, s.y + 7.2f, rz - oz, lx - ox, s.y + 7.2f, lz - oz, 0.10f, 0.38f, 0.24f)
             mb.emissive = 0.9f
-            mb.addQuad(rx, s.y + 6.3f, rz, lx, s.y + 6.3f, lz, lx, s.y + 7.2f, lz, rx, s.y + 7.2f, rz, accent[0], accent[1], accent[2])
+            mb.addQuad(rx + ox, s.y + 6.3f, rz + oz, lx + ox, s.y + 6.3f, lz + oz, lx + ox, s.y + 7.2f, lz + oz, rx + ox, s.y + 7.2f, rz + oz, accent[0], accent[1], accent[2])
             mb.emissive = 0f
         }
 
@@ -876,21 +897,23 @@ class MeshBuilder(initialFloats: Int = 16384) {
             val lz = s.z - s.rightZ * (hw + 1.0f)
             val rx = s.x + s.rightX * (hw + 1.0f)
             val rz = s.z + s.rightZ * (hw + 1.0f)
+            val ox = s.tangentX * 0.08f
+            val oz = s.tangentZ * 0.08f
             val barY = s.y + 6.9f
             mb.addBox(lx, s.y + 3.5f, lz, 0.20f, 3.5f, 0.20f, 0.32f, 0.35f, 0.38f)
             mb.addBox(rx, s.y + 3.5f, rz, 0.20f, 3.5f, 0.20f, 0.32f, 0.35f, 0.38f)
-            // Overhead steel signal boom
-            mb.addQuad(lx, barY - 0.16f, lz, rx, barY - 0.16f, rz, rx, barY + 0.16f, rz, lx, barY + 0.16f, lz, 0.34f, 0.38f, 0.42f)
-            mb.addQuad(rx, barY - 0.16f, rz, lx, barY - 0.16f, lz, lx, barY + 0.16f, lz, rx, barY + 0.16f, rz, 0.34f, 0.38f, 0.42f)
-            // Three hanging urban traffic light housings with glowing lenses (Template A!)
+            // Overhead steel signal boom (front & back offset to avoid Z-fighting)
+            mb.addQuad(lx - ox, barY - 0.16f, lz - oz, rx - ox, barY - 0.16f, rz - oz, rx - ox, barY + 0.16f, rz - oz, lx - ox, barY + 0.16f, lz - oz, 0.34f, 0.38f, 0.42f)
+            mb.addQuad(rx + ox, barY - 0.16f, rz + oz, lx + ox, barY - 0.16f, lz + oz, lx + ox, barY + 0.16f, lz + oz, rx + ox, barY + 0.16f, rz + oz, 0.34f, 0.38f, 0.42f)
+            // Three hanging urban traffic light housings with glowing lenses
             val offsets = floatArrayOf(-hw * 0.48f, 0f, hw * 0.48f)
             for (k in offsets.indices) {
                 val tx = s.x + s.rightX * offsets[k]
                 val tz = s.z + s.rightZ * offsets[k]
                 mb.addBox(tx, barY - 0.65f, tz, 0.24f, 0.56f, 0.20f, 0.12f, 0.13f, 0.15f)
                 mb.emissive = 1.6f
-                mb.addBox(tx, barY - 0.36f, tz + 0.21f, 0.12f, 0.12f, 0.04f, 1.0f, 0.16f, 0.14f)
-                mb.addBox(tx, barY - 0.94f, tz - 0.21f, 0.12f, 0.12f, 0.04f, 0.14f, 0.96f, 0.34f)
+                mb.addBox(tx - s.tangentX * 0.21f, barY - 0.36f, tz - s.tangentZ * 0.21f, 0.12f, 0.12f, 0.04f, 1.0f, 0.16f, 0.14f)
+                mb.addBox(tx + s.tangentX * 0.21f, barY - 0.94f, tz + s.tangentZ * 0.21f, 0.12f, 0.12f, 0.04f, 0.14f, 0.96f, 0.34f)
                 mb.emissive = 0f
             }
         }
@@ -963,8 +986,31 @@ class MeshBuilder(initialFloats: Int = 16384) {
             }
         }
 
+        private fun isClearOfRoad(
+            samples: List<TrackSample>,
+            centerIndex: Int,
+            x: Float,
+            z: Float,
+            minClearance: Float,
+        ): Boolean {
+            val minSq = minClearance * minClearance
+            val from = (centerIndex - 70).coerceAtLeast(0)
+            val to = (centerIndex + 70).coerceAtMost(samples.lastIndex)
+            var idx = from
+            while (idx <= to) {
+                val s = samples[idx]
+                val dx = x - s.x
+                val dz = z - s.z
+                if (dx * dx + dz * dz < minSq) return false
+                idx += 2
+            }
+            return true
+        }
+
         private fun addSkylinePair(
             mb: MeshBuilder,
+            samples: List<TrackSample>,
+            sampleIndex: Int,
             a: TrackSample,
             hw: Float,
             i: Int,
@@ -974,15 +1020,19 @@ class MeshBuilder(initialFloats: Int = 16384) {
             accentB: FloatArray,
             tallScale: Float = 1.0f,
         ) {
-            val towerLeftX = a.x - a.rightX * (hw + 32f + (i % 5) * 9f)
-            val towerLeftZ = a.z - a.rightZ * (hw + 32f + (i % 5) * 9f)
+            val towerLeftX = a.x - a.rightX * (hw + 28f + (i % 4) * 7f)
+            val towerLeftZ = a.z - a.rightZ * (hw + 28f + (i % 4) * 7f)
             val h1 = (22f + (i % 4) * 11f) * tallScale
-            addSkyscraper(mb, towerLeftX, -3f, towerLeftZ, 5.0f, h1, towerBase, towerWin, accentA)
+            if (isClearOfRoad(samples, sampleIndex, towerLeftX, towerLeftZ, hw + 10f)) {
+                addSkyscraper(mb, towerLeftX, -3f, towerLeftZ, 5.0f, h1, towerBase, towerWin, accentA)
+            }
 
-            val towerRightX = a.x + a.rightX * (hw + 34f + ((i + 2) % 5) * 8f)
-            val towerRightZ = a.z + a.rightZ * (hw + 34f + ((i + 2) % 5) * 8f)
+            val towerRightX = a.x + a.rightX * (hw + 30f + ((i + 2) % 4) * 7f)
+            val towerRightZ = a.z + a.rightZ * (hw + 30f + ((i + 2) % 4) * 7f)
             val h2 = (26f + ((i + 1) % 4) * 10f) * tallScale
-            addSkyscraper(mb, towerRightX, -3f, towerRightZ, 5.2f, h2, towerBase, towerWin, accentB)
+            if (isClearOfRoad(samples, sampleIndex, towerRightX, towerRightZ, hw + 10f)) {
+                addSkyscraper(mb, towerRightX, -3f, towerRightZ, 5.2f, h2, towerBase, towerWin, accentB)
+            }
         }
 
         private fun addFlatRibbon(
@@ -1090,10 +1140,12 @@ class MeshBuilder(initialFloats: Int = 16384) {
             val lz = s.z - s.rightZ * hw
             val rx = s.x + s.rightX * hw
             val rz = s.z + s.rightZ * hw
+            val ox = s.tangentX * 0.12f
+            val oz = s.tangentZ * 0.12f
             mb.addBox(lx, s.y + 3.4f, lz, 0.35f, 3.4f, 0.35f, 0.78f, 0.80f, 0.84f)
             mb.addBox(rx, s.y + 3.4f, rz, 0.35f, 3.4f, 0.35f, 0.78f, 0.80f, 0.84f)
-            mb.addQuad(lx, s.y + 6.1f, lz, rx, s.y + 6.1f, rz, rx, s.y + 7.0f, rz, lx, s.y + 7.0f, lz, r, g, b)
-            mb.addQuad(rx, s.y + 6.1f, rz, lx, s.y + 6.1f, lz, lx, s.y + 7.0f, lz, rx, s.y + 7.0f, rz, r, g, b)
+            mb.addQuad(lx - ox, s.y + 6.1f, lz - oz, rx - ox, s.y + 6.1f, rz - oz, rx - ox, s.y + 7.0f, rz - oz, lx - ox, s.y + 7.0f, lz - oz, r, g, b)
+            mb.addQuad(rx + ox, s.y + 6.1f, rz + oz, lx + ox, s.y + 6.1f, lz + oz, lx + ox, s.y + 7.0f, lz + oz, rx + ox, s.y + 7.0f, rz + oz, r, g, b)
         }
     }
 }

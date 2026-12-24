@@ -24,8 +24,10 @@ import com.example.engine.GarageCatalog
 import com.example.engine.RaceSessionConfig
 import com.example.engine.RaceStatus
 import com.example.engine.RaceTelemetry
+import com.example.engine.TrackDefinition
 import com.example.engine.UpgradeStat
 import com.example.engine.gl.GarageTurntableRenderer
+import com.example.engine.gl.GlbModelLoader
 import com.example.engine.gl.ShadowCircuitRenderer
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -50,7 +52,7 @@ enum class GameScreenRoute {
 }
 
 data class GameSelectionUiState(
-    val selectedLocation: CircuitLocation = CircuitLocation.LAGOS_COASTAL,
+    val selectedLocation: CircuitLocation = CircuitLocation.POLY_CIRCUIT,
     val selectedMode: GameMode = GameMode.CIRCUIT_SPRINT,
     val selectedCar: CarPreset = CarPreset.PHANTOM_GT,
     val bestTimesByLocation: Map<CircuitLocation, Long> = emptyMap(),
@@ -91,7 +93,7 @@ class RaceViewModel(application: Application) : AndroidViewModel(application), S
     private var loadingJob: Job? = null
     private var filteredTiltSteer: Float = 0f
 
-    val garageRenderer: GarageTurntableRenderer = GarageTurntableRenderer()
+    val garageRenderer: GarageTurntableRenderer = GarageTurntableRenderer(appContext.assets)
 
     val renderer: ShadowCircuitRenderer = ShadowCircuitRenderer(
         onRaceFinished = { location, elapsedMs, coinsEarned, score ->
@@ -109,6 +111,7 @@ class RaceViewModel(application: Application) : AndroidViewModel(application), S
         onAudioTick = { tel, steerMagnitude ->
             audioEngine.updateFromTelemetry(tel, steerMagnitude)
         },
+        assetManager = appContext.assets,
     )
 
     private val _currentRoute = MutableStateFlow(GameScreenRoute.SPLASH)
@@ -191,6 +194,9 @@ class RaceViewModel(application: Application) : AndroidViewModel(application), S
         get() = rotationVectorSensor != null || gravitySensor != null || accelerometerSensor != null
 
     init {
+        if (TrackDefinition.customPolyCenterline == null) {
+            TrackDefinition.customPolyCenterline = GlbModelLoader.loadTrackCenterline(appContext.assets)
+        }
         audioEngine.start()
         startSplashSequence()
 
