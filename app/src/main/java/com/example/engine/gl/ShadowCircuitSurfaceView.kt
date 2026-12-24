@@ -56,6 +56,10 @@ class ShadowCircuitSurfaceView(
                     EGL10.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
                     EGL10.EGL_NONE,
                 ),
+                intArrayOf(
+                    EGL10.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+                    EGL10.EGL_NONE,
+                ),
             )
             val configs = arrayOfNulls<EGLConfig>(1)
             val numConfig = IntArray(1)
@@ -65,6 +69,11 @@ class ShadowCircuitSurfaceView(
                 ) {
                     return configs[0]!!
                 }
+            }
+            if (egl.eglGetConfigs(display, configs, 1, numConfig) &&
+                numConfig[0] > 0 && configs[0] != null
+            ) {
+                return configs[0]!!
             }
             throw IllegalArgumentException("No suitable OpenGL ES 2.0 EGLConfig found")
         }

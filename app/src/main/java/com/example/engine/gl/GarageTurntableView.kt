@@ -67,9 +67,12 @@ class GarageTurntableRenderer : GLSurfaceView.Renderer {
         GLES20.glClearColor(0.08f, 0.10f, 0.14f, 1.0f)
 
         shader = ShaderProgram()
-        floorMesh?.dispose()
-        taillightMesh?.dispose()
-        flameMesh?.dispose()
+        // Previous EGL context may already be destroyed when returning to the garage.
+        floorMesh = null
+        taillightMesh = null
+        flameMesh = null
+        chassisMesh = null
+        wheelMesh = null
         floorMesh = MeshBuilder.buildGarageFloorMesh()
         taillightMesh = MeshBuilder.buildTaillightMesh()
         flameMesh = DynamicMesh(600)

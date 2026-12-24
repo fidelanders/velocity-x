@@ -225,15 +225,16 @@ class ShadowCircuitRenderer(
         GLES20.glCullFace(GLES20.GL_BACK)
 
         shader = ShaderProgram()
-        disposeStaticMeshes()
+        // A newly created EGL context must not delete buffer IDs created in a previous context.
+        clearStaticMeshRefs()
         trafficCarMesh = MeshBuilder.buildTrafficCarMesh()
         trafficTaillightMesh = MeshBuilder.buildTrafficTaillightMesh()
         taillightMesh = MeshBuilder.buildTaillightMesh()
         wheelMesh = MeshBuilder.buildWheelMesh()
         coinMesh = MeshBuilder.buildCoinMesh()
-        softMesh?.dispose()
-        hotMesh?.dispose()
-        groundFxMesh?.dispose()
+        softMesh = null
+        hotMesh = null
+        groundFxMesh = null
         softMesh = DynamicMesh(5200)
         hotMesh = DynamicMesh(12000)
         groundFxMesh = DynamicMesh(6200)
@@ -242,7 +243,7 @@ class ShadowCircuitRenderer(
             physics.configure(it)
             pendingSessionConfig = null
         }
-        rebuildLocationAndCarMeshes()
+        rebuildLocationAndCarMeshes(disposeExisting = false)
         resetEffects()
 
         glInitialized = true
@@ -251,12 +252,22 @@ class ShadowCircuitRenderer(
         resetCameraToCar()
     }
 
-    private fun disposeStaticMeshes() {
-        trafficCarMesh?.dispose(); trafficCarMesh = null
-        trafficTaillightMesh?.dispose(); trafficTaillightMesh = null
-        taillightMesh?.dispose(); taillightMesh = null
-        wheelMesh?.dispose(); wheelMesh = null
-        coinMesh?.dispose(); coinMesh = null
+    private fun clearStaticMeshRefs() {
+        trafficCarMesh = null
+        trafficTaillightMesh = null
+        taillightMesh = null
+        wheelMesh = null
+        coinMesh = null
+    }
+
+    private fun clearLocationAndCarMeshRefs() {
+        skyDomeMesh = null
+        groundMesh = null
+        trackChunks = arrayOfNulls(0)
+        sceneryChunks = arrayOfNulls(0)
+        rivalMeshes = arrayOfNulls(0)
+        playerChassisMesh = null
+        playerWheelMesh = null
     }
 
     private fun disposeLocationAndCarMeshes() {
@@ -272,8 +283,12 @@ class ShadowCircuitRenderer(
         playerWheelMesh?.dispose(); playerWheelMesh = null
     }
 
-    private fun rebuildLocationAndCarMeshes() {
-        disposeLocationAndCarMeshes()
+    private fun rebuildLocationAndCarMeshes(disposeExisting: Boolean = true) {
+        if (disposeExisting) {
+            disposeLocationAndCarMeshes()
+        } else {
+            clearLocationAndCarMeshRefs()
+        }
         val track = physics.track
         val theme = track.location.theme3D
         atmosphere = Atmosphere.forLocation(track.location)

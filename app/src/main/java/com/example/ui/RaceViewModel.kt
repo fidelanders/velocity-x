@@ -6,9 +6,9 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
-import android.os.Build
+import android.hardware.display.DisplayManager
+import android.view.Display
 import android.view.Surface
-import android.view.WindowManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.audio.RaceAudioEngine
@@ -545,27 +545,34 @@ class RaceViewModel(application: Application) : AndroidViewModel(application), S
 
     private fun registerTiltSensor() {
         val mgr = sensorManager ?: return
-        mgr.unregisterListener(this)
-        val sensor = when {
-            rotationVectorSensor != null -> rotationVectorSensor
-            gravitySensor != null -> gravitySensor
-            else -> accelerometerSensor
-        } ?: return
-        activeSensorType = sensor.type
-        mgr.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME)
+        try {
+            mgr.unregisterListener(this)
+            val sensor = when {
+                rotationVectorSensor != null -> rotationVectorSensor
+                gravitySensor != null -> gravitySensor
+                else -> accelerometerSensor
+            } ?: return
+            activeSensorType = sensor.type
+            mgr.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME)
+        } catch (_: Throwable) {
+            // Device refused sensor registration; keep touch steering working.
+        }
     }
 
     private fun unregisterTiltSensor() {
-        sensorManager?.unregisterListener(this)
+        try {
+            sensorManager?.unregisterListener(this)
+        } catch (_: Throwable) {
+            // Ignore sensor teardown failures on OEM builds.
+        }
     }
 
-    @Suppress("DEPRECATION")
     private fun currentDisplayRotation(): Int {
-        val wm = appContext.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return Surface.ROTATION_0
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            appContext.display?.rotation ?: wm.defaultDisplay.rotation
-        } else {
-            wm.defaultDisplay.rotation
+        return try {
+            val dm = appContext.getSystemService(DisplayManager::class.java)
+            dm?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+        } catch (_: Throwable) {
+            Surface.ROTATION_0
         }
     }
 
@@ -577,7 +584,11 @@ class RaceViewModel(application: Application) : AndroidViewModel(application), S
         val rawUpY: Float
         val rawUpZ: Float
         if (activeSensorType == Sensor.TYPE_ROTATION_VECTOR && event.sensor.type == Sensor.TYPE_ROTATION_VECTOR) {
-            SensorManager.getRotationMatrixFromVector(rotMatrix, event.values)
+            try {
+                SensorManager.getRotationMatrixFromVector(rotMatrix, event.values)
+            } catch (_: IllegalArgumentException) {
+                return
+            }
             rawUpX = rotMatrix[6]
             rawUpY = rotMatrix[7]
             rawUpZ = rotMatrix[8]

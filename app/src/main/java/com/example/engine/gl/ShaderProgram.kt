@@ -148,8 +148,8 @@ class ShaderProgram {
 
                 vec3 viewDir = normalize(uCameraPos - vWorldPos);
                 vec3 halfVec = normalize(uSunDir + viewDir);
-                float spec = pow(max(dot(normal, halfVec), 0.0), 36.0) * 0.75 * uSpecularStrength;
-                float fresnel = pow(1.0 - max(dot(normal, viewDir), 0.0), 3.0) * 0.28 * uSpecularStrength;
+                float spec = pow(max(dot(normal, halfVec), 0.0001), 36.0) * 0.75 * uSpecularStrength;
+                float fresnel = pow(max(1.0 - max(dot(normal, viewDir), 0.0), 0.0001), 3.0) * 0.28 * uSpecularStrength;
 
                 vec3 litColor = baseColor * (ambient + uSunColor * ndotl * 0.92)
                     + uSunColor * spec
